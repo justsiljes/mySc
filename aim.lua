@@ -94,9 +94,25 @@ oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
     return oldNamecall(self, ...)
 end))
 
--- التبديل باستخدام F2 بدون إشعارات
+-- التبديل باستخدام toggleKey (F2) مع إطفاء تلقائي بعد 1.8 ثانية
+local autoDisableThread: thread? = nil
+
 userInputService.InputBegan:Connect(function(input, gameProcessed)
-    if not gameProcessed and input.KeyCode == toggleKey then
-        silentAimEnabled = not silentAimEnabled
-    end
+	if not gameProcessed and input.KeyCode == toggleKey then
+		-- إلغاء أي مؤقت سابق قيد التشغيل لمنع التداخل
+		if autoDisableThread then
+			task.cancel(autoDisableThread)
+			autoDisableThread = nil
+		end
+
+		silentAimEnabled = not silentAimEnabled
+
+		-- إذا اشتغل، نبدأ مؤقت الـ 1.8 ثانية لإعادته إلى false
+		if silentAimEnabled then
+			autoDisableThread = task.delay(1.3, function()
+				silentAimEnabled = false
+				autoDisableThread = nil
+			end)
+		end
+	end
 end)
