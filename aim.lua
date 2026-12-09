@@ -9,7 +9,7 @@ local mouse = localPlayer:GetMouse()
 
 -- الإعدادات الأساسية
 local silentAimEnabled = false
-local fovRadius = 25.8 -- حجم الـ FOV الظاهر
+local fovRadius = 26.8 -- حجم الـ FOV الظاهر
 local hitChance = 83 -- نسبة الإصابة
 local targetPartName = "Head"
 local toggleKey = Enum.KeyCode.P
