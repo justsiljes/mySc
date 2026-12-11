@@ -8,27 +8,24 @@ local PLAYER_TOOL_GLOSS = 0.89
 -- ==========================================
 -- 1. تحسين إضاءة الماب والمباني بأقل استهلاك FPS
 -- ==========================================
--- ShadowMap أخف بكثير من Future على الفريمات ويعطي ظلالاً حادة ولمعة ممتازة
 Lighting.Technology = Enum.Technology.ShadowMap
 Lighting.GlobalShadows = true
 Lighting.ShadowSoftness = 0.25
-Lighting.EnvironmentSpecularScale = 1 -- لمعة واقعية على المباني والأرضيات
+Lighting.EnvironmentSpecularScale = 1
 Lighting.EnvironmentDiffuseScale = 0.9
 Lighting.Brightness = 2.2
-Lighting.Ambient = Color3.fromRGB(45, 48, 55)
-Lighting.OutdoorAmbient = Color3.fromRGB(115, 120, 130)
+Lighting.Ambient = Color3.fromRGB(55, 58, 65)
+Lighting.OutdoorAmbient = Color3.fromRGB(125, 130, 140)
 
--- تحسين تباين الألوان لإبراز تفاصيل المباني والملابس (صفر تأثير على الـ FPS)
 local colorCorrection = Lighting:FindFirstChild("ProGraphicsCC") or Instance.new("ColorCorrectionEffect")
 colorCorrection.Name = "ProGraphicsCC"
 colorCorrection.Enabled = true
 colorCorrection.Brightness = 0.03
-colorCorrection.Contrast = 0.18 -- يبرز تفاصيل الجدران والأسفلت
-colorCorrection.Saturation = 0.15 -- يجعل الألوان حية وغير باهتة
+colorCorrection.Contrast = 0.16
+colorCorrection.Saturation = 0.14
 colorCorrection.TintColor = Color3.fromRGB(252, 253, 255)
 colorCorrection.Parent = Lighting
 
--- وهج خفيف للانعكاسات البيضاء
 local bloom = Lighting:FindFirstChild("ProGraphicsBloom") or Instance.new("BloomEffect")
 bloom.Name = "ProGraphicsBloom"
 bloom.Enabled = true
@@ -37,7 +34,6 @@ bloom.Size = 16
 bloom.Threshold = 1.25
 bloom.Parent = Lighting
 
--- أشعة شمس خفيفة ترفع الواقعية
 local sunRays = Lighting:FindFirstChild("ProGraphicsSunRays") or Instance.new("SunRaysEffect")
 sunRays.Name = "ProGraphicsSunRays"
 sunRays.Enabled = true
@@ -51,14 +47,12 @@ sunRays.Parent = Lighting
 local function optimizeAndEnhanceMapPart(part: Instance)
 	if not part:IsA("BasePart") or part.Transparency >= 1 then return end
 
-	-- إضافة انعكاس خفيف جداً للمباني والأسطح الملساء لزيادة الواقعية
 	if part.Material == Enum.Material.SmoothPlastic or part.Material == Enum.Material.Metal or part.Material == Enum.Material.Glass then
 		if part.Reflectance == 0 then
 			part.Reflectance = 0.12
 		end
 	end
 
-	-- تحسين FPS: إلغاء الظلال عن القطع الصغيرة جداً (مثل المسامير والزينة الدقيقة)
 	local size = part.Size
 	if size.X < 1.2 and size.Y < 1.2 and size.Z < 1.2 then
 		part.CastShadow = false
@@ -66,15 +60,25 @@ local function optimizeAndEnhanceMapPart(part: Instance)
 end
 
 -- ==========================================
--- 3. اللمعة الزجاجية البيضاء للاعبين والتولز فقط
+-- 3. اللمعة الذكية (تحمي الرأس من السواد وتلمّع الجسم بالكامل)
 -- ==========================================
 local function applyGlossToPart(part: Instance, intensity: number)
 	if not part:IsA("BasePart") or part.Transparency >= 1 then return end
 
-	if part.Material ~= Enum.Material.Neon then
-		part.Material = Enum.Material.SmoothPlastic
+	-- التحقق هل الجزء هو الرأس أو يحتوي على Mesh/SurfaceAppearance خاص بالوجه
+	local isHead = (part.Name == "Head") or (part:FindFirstChildWhichIsA("SpecialMesh") ~= nil)
+	local hasSurfaceAppearance = (part:FindFirstChildWhichIsA("SurfaceAppearance") ~= nil)
+
+	if isHead or hasSurfaceAppearance then
+		-- نحافظ على المادة الأصلية للرأس حتى لا يتحول للأسود وتبقى ملامح الوجه ولونه الطبيعي
+		part.Reflectance = math.clamp(intensity * 0.25, 0, 0.25)
+	else
+		-- باقي الجسم والملابس والأسلحة تأخذ اللمعة الزجاجية الكاملة
+		if part.Material ~= Enum.Material.Neon then
+			part.Material = Enum.Material.SmoothPlastic
+		end
+		part.Reflectance = math.clamp(intensity * 0.55, 0, 0.55)
 	end
-	part.Reflectance = math.clamp(intensity * 0.55, 0, 0.55)
 end
 
 local function applyToContainer(container: Instance, intensity: number)
@@ -87,6 +91,9 @@ end
 local function setupPlayer(player: Player)
 	local function onCharacterAdded(character: Model)
 		if not character then return end
+
+		-- انتظار بسيط لضمان تحميل ألوان الجسم (BodyColors) والرأس والملابس
+		task.wait(0.15)
 		applyToContainer(character, PLAYER_TOOL_GLOSS)
 
 		character.ChildAdded:Connect(function(child)
@@ -117,26 +124,28 @@ local function setupPlayer(player: Player)
 	end
 
 	if player.Character then
-		onCharacterAdded(player.Character)
+		task.spawn(onCharacterAdded, player.Character)
 	end
 	player.CharacterAdded:Connect(onCharacterAdded)
 end
 
--- تطبيق التحسينات على الماب على دفعات (حتى لا يحدث تجميد لحظي عند بداية اللعبة)
+-- تحسين المباني على دفعات
 task.spawn(function()
 	local descendants = Workspace:GetDescendants()
 	for i, obj in ipairs(descendants) do
-		if obj:IsA("BasePart") and not obj:FindFirstAncestorWhichIsA("Model"):FindFirstChildWhichIsA("Humanoid") then
-			optimizeAndEnhanceMapPart(obj)
+		if obj:IsA("BasePart") then
+			local parentModel = obj:FindFirstAncestorWhichIsA("Model")
+			if not (parentModel and parentModel:FindFirstChildWhichIsA("Humanoid")) then
+				optimizeAndEnhanceMapPart(obj)
+			end
 		end
-		-- استراحة كل 500 قطعة لضمان عدم هبوط الـ FPS أثناء التحميل
 		if i % 500 == 0 then
 			task.wait()
 		end
 	end
 end)
 
--- تشغيل اللمعة على جميع اللاعبين
+-- تطبيق السكربت على جميع اللاعبين
 for _, player in ipairs(Players:GetPlayers()) do
 	setupPlayer(player)
 end
