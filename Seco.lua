@@ -6,14 +6,14 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
 local Settings = {
-	ToggleKey = Enum.KeyCode.K, -- زر التشغيل والإطفاء
-	MaxDuration = 0.3,          -- أقصى مدة تشغيل (0.3 ثانية)
-	
-	-- إعدادات الحركة المربوطة بيدك
-	AssistStrength = 0.35,      -- قوة المساعدة كنسبة من حركة يدك (0.2 خفيف جداً | 0.4 متوازن | 0.6 قوي)
-	MinMouseMove = 0.5,         -- أقل حركة ماوس مطلوبة ليشتغل السكربت (يمنع الحركة عند الوقوف)
-	Deadzone = 12,              -- مسافة التوقف بالبكسل حول الرأس
+	ToggleKey = Enum.KeyCode.K, -- زر التشغيل
+	MaxDuration = 0.3,          -- أقصى مدة تشغيل
 	StopOnShoot = true,         -- إطفاء تلقائي عند الضغط على زر الإطلاق الأيسر
+	
+	-- إعدادات الدقة والنعومة
+	BaseAssist = 0.08,          -- مساعدة أساسية خفيفة لتقليل تضييع الطلقات عند ثبات اليد
+	AssistStrength = 0.40,      -- قوة المساعدة الإضافية مع حركة يدك
+	MinMouseMove = 0.3,         -- أقل حركة ماوس لتفعيل المساعدة الإضافية
 	
 	-- إعدادات البحث
 	FOVRadius = 64,            -- نطاق الالتقاط بالبكسل
@@ -103,7 +103,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 end)
 
-RunService.RenderStepped:Connect(function()
+RunService.RenderStepped:Connect(function(dt)
 	if not isActive then return end
 
 	if os.clock() - activationTime >= Settings.MaxDuration then
@@ -117,15 +117,6 @@ RunService.RenderStepped:Connect(function()
 		return
 	end
 
-	-- قراءة حركة الماوس الفعلية في هذا الفريم
-	local mouseDelta = UserInputService:GetMouseDelta()
-	local moveSpeed = mouseDelta.Magnitude
-
-	-- إذا لم تحرك الماوس، لا يفعل السكربت شيئاً (يمنع الحركة الروبوتية تماماً)
-	if moveSpeed < Settings.MinMouseMove then
-		return
-	end
-
 	local screenPos, onScreen = Camera:WorldToViewportPoint(lockedTarget.Position)
 	if not onScreen then
 		stopAssist()
@@ -135,15 +126,27 @@ RunService.RenderStepped:Connect(function()
 	local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
 	local distFromCenter = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
 
-	if distFromCenter <= Settings.Deadzone then
+	-- منطقة توقف ديناميكية تتناسب مع المسافة (تصغر كلما ابتعد الخصم)
+	local worldDist = (lockedTarget.Position - Camera.CFrame.Position).Magnitude
+	local dynamicDeadzone = math.clamp(400 / math.max(worldDist, 1), 2, 10)
+
+	if distFromCenter <= dynamicDeadzone then
 		stopAssist()
 		return
 	end
 
-	-- حساب نسبة المساعدة بناءً على سرعة يدك الفعلية فقط
-	local assistPixels = moveSpeed * Settings.AssistStrength
-	local alpha = math.clamp(assistPixels / distFromCenter, 0, 0.35)
+	-- دمج المساعدة الأساسية الخفيفة مع حركة يدك الفعلية
+	local mouseDelta = UserInputService:GetMouseDelta()
+	local moveSpeed = mouseDelta.Magnitude
+	
+	local handAlpha = 0
+	if moveSpeed >= Settings.MinMouseMove then
+		handAlpha = (moveSpeed * Settings.AssistStrength) / distFromCenter
+	end
+
+	local baseAlpha = 1 - math.exp(-Settings.BaseAssist * 60 * dt)
+	local totalAlpha = math.clamp(baseAlpha + handAlpha, 0, 0.35)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, lockedTarget.Position)
-	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, alpha)
+	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
 end)
