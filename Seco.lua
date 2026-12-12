@@ -7,7 +7,7 @@ local Camera = workspace.CurrentCamera
 
 local Settings = {
 	ToggleKey = Enum.KeyCode.K, -- زر التشغيل والإطفاء
-	MaxDuration = 0.4,          -- أقصى مدة تشغيل (0.4 ثانية)
+	MaxDuration = 0.6,          -- أقصى مدة تشغيل (0.4 ثانية)
 	Smoothness = 0.215,         -- السموذنس المثبتة
 	FOVRadius = 110,            -- نطاق الالتقاط بالبكسل من منتصف الشاشة
 	MaxDistance = 552,          -- أقصى مسافة للهدف
