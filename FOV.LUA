@@ -1,5 +1,5 @@
 local RunService = game:GetService("RunService")
-local TARGET_FOV = 84
+local TARGET_FOV = 81.2
 
 local fovConnection
 
