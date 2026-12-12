@@ -6,21 +6,28 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
 local Settings = {
-	ToggleKey = Enum.KeyCode.K, -- ضغطة للتشغيل، وضغطة ثانية للإطفاء
-	Smoothness = 0.19,          -- متناسب مع eDPI 71 والتشغيل المستمر (يمكنك إرجاعه لـ 0.215 إذا تبيه أسرع)
-	FOVRadius = 67,            -- نطاق الالتقاط بالبكسل من منتصف الشاشة
+	ToggleKey = Enum.KeyCode.K, -- ضغطة للتشغيل، وضغطة ثانية للإطفاء المبكر
+	MaxDuration = 0.3,          -- أقصى مدة تشغيل (0.3 ثانية)
+	Smoothness = 0.215,         -- سرعة التنعيم
+	FOVRadius = 64,            -- نطاق الالتقاط بالبكسل من منتصف الشاشة
 	MaxDistance = 552,          -- أقصى مسافة للهدف
 	TargetPart = "Head",        -- "Head" أو "HumanoidRootPart"
 	TeamCheck = false           -- تجاهل فريقك
 }
 
 local isActive = false
+local activationTime = 0
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
 	
 	if input.KeyCode == Settings.ToggleKey then
-		isActive = not isActive
+		if isActive then
+			isActive = false
+		else
+			isActive = true
+			activationTime = os.clock()
+		end
 	end
 end)
 
@@ -69,6 +76,11 @@ end
 
 RunService.RenderStepped:Connect(function(dt)
 	if not isActive then return end
+
+	if os.clock() - activationTime >= Settings.MaxDuration then
+		isActive = false
+		return
+	end
 
 	local target = getClosestPlayer()
 	if target then
