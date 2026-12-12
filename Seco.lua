@@ -10,10 +10,36 @@ local Settings = {
 	MaxDuration = 0.4,          -- أقصى مدة تشغيل (0.4 ثانية)
 	Smoothness = 0.24,          -- متوازن: سريع بالبداية وناعم عند الوصول للهدف
 	FOVRadius = 150,            -- نطاق الالتقاط بالبكسل من منتصف الشاشة
-	MaxDistance = 200,          -- أقصى مسافة للهدف
+	FOVTransparency = 0.5,      -- شفافية دائرة الـ FOV (0 واضح تماماً | 1 مخفي تماماً)
+	FOVColor = Color3.fromRGB(255, 255, 255), -- لون الدائرة
+	MaxDistance = 552,          -- أقصى مسافة للهدف
 	TargetPart = "Head",        -- "Head" أو "HumanoidRootPart"
-	TeamCheck = true            -- تجاهل فريقك
+	TeamCheck = false           -- تجاهل فريقك
 }
+
+-- إنشاء دائرة الـ FOV على الشاشة
+local fovGui = Instance.new("ScreenGui")
+fovGui.Name = "FOVCircleGui"
+fovGui.IgnoreGuiInset = true
+fovGui.ResetOnSpawn = false
+fovGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local fovCircle = Instance.new("Frame")
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.Position = UDim2.fromScale(0.5, 0.5)
+fovCircle.Size = UDim2.fromOffset(Settings.FOVRadius * 2, Settings.FOVRadius * 2)
+fovCircle.BackgroundTransparency = 1
+fovCircle.Parent = fovGui
+
+local uiCorner = Instance.new("UICorner")
+uiCorner.CornerRadius = UDim.new(1, 0)
+uiCorner.Parent = fovCircle
+
+local uiStroke = Instance.new("UIStroke")
+uiStroke.Color = Settings.FOVColor
+uiStroke.Thickness = 1.5
+uiStroke.Transparency = Settings.FOVTransparency
+uiStroke.Parent = fovCircle
 
 local isActive = false
 local activationTime = 0
@@ -81,6 +107,10 @@ local function getClosestPlayer()
 end
 
 RunService.RenderStepped:Connect(function(dt)
+	-- تحديث حجم وشفافية الدائرة إذا تم تغييرها من الإعدادات
+	fovCircle.Size = UDim2.fromOffset(Settings.FOVRadius * 2, Settings.FOVRadius * 2)
+	uiStroke.Transparency = Settings.FOVTransparency
+
 	if not isActive then return end
 
 	if os.clock() - activationTime >= Settings.MaxDuration then
