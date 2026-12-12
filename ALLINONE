@@ -1,0 +1,18 @@
+task.spawn(function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/justsiljes/mySc/main/aim.lua"))()
+end)
+
+task.spawn(function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/justsiljes/mySc/main/sky.lua"))()
+end)
+
+task.spawn(function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/justsiljes/mySc/main/Seco.lua"))()
+end)
+
+task.spawn(function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/justsiljes/mySc/main/SMOTH.LUA"))()
+end)
+task.spawn(function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/justsiljes/mySc/main/FOV.LUA"))()
+end)
