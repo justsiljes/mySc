@@ -8,38 +8,12 @@ local Camera = workspace.CurrentCamera
 local Settings = {
 	ToggleKey = Enum.KeyCode.K, -- زر التشغيل والإطفاء
 	MaxDuration = 0.4,          -- أقصى مدة تشغيل (0.4 ثانية)
-	Smoothness = 0.22,          -- متوازن: سريع بالبداية وناعم عند الوصول للهدف
+	Smoothness = 0.215,         -- السموذنس المثبتة
 	FOVRadius = 110,            -- نطاق الالتقاط بالبكسل من منتصف الشاشة
-	FOVTransparency = 0,      -- pp
-	FOVColor = Color3.fromRGB(255, 255, 255), -- لون الدائرة
 	MaxDistance = 552,          -- أقصى مسافة للهدف
 	TargetPart = "Head",        -- "Head" أو "HumanoidRootPart"
 	TeamCheck = false           -- تجاهل فريقك
 }
-
--- إنشاء دائرة الـ FOV على الشاشة
-local fovGui = Instance.new("ScreenGui")
-fovGui.Name = "FOVCircleGui"
-fovGui.IgnoreGuiInset = true
-fovGui.ResetOnSpawn = false
-fovGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
-
-local fovCircle = Instance.new("Frame")
-fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
-fovCircle.Position = UDim2.fromScale(0.5, 0.5)
-fovCircle.Size = UDim2.fromOffset(Settings.FOVRadius * 2, Settings.FOVRadius * 2)
-fovCircle.BackgroundTransparency = 1
-fovCircle.Parent = fovGui
-
-local uiCorner = Instance.new("UICorner")
-uiCorner.CornerRadius = UDim.new(1, 0)
-uiCorner.Parent = fovCircle
-
-local uiStroke = Instance.new("UIStroke")
-uiStroke.Color = Settings.FOVColor
-uiStroke.Thickness = 1.5
-uiStroke.Transparency = Settings.FOVTransparency
-uiStroke.Parent = fovCircle
 
 local isActive = false
 local activationTime = 0
@@ -54,12 +28,6 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 			isActive = true
 			activationTime = os.clock()
 		end
-	elseif input.KeyCode == Enum.KeyCode.Up then
-		Settings.Smoothness = math.clamp(Settings.Smoothness + 0.02, 0.01, 1)
-		print("Smoothness الحالي:", string.format("%.2f", Settings.Smoothness))
-	elseif input.KeyCode == Enum.KeyCode.Down then
-		Settings.Smoothness = math.clamp(Settings.Smoothness - 0.02, 0.01, 1)
-		print("Smoothness الحالي:", string.format("%.2f", Settings.Smoothness))
 	end
 end)
 
@@ -107,10 +75,6 @@ local function getClosestPlayer()
 end
 
 RunService.RenderStepped:Connect(function(dt)
-	-- تحديث حجم وشفافية الدائرة إذا تم تغييرها من الإعدادات
-	fovCircle.Size = UDim2.fromOffset(Settings.FOVRadius * 2, Settings.FOVRadius * 2)
-	uiStroke.Transparency = Settings.FOVTransparency
-
 	if not isActive then return end
 
 	if os.clock() - activationTime >= Settings.MaxDuration then
