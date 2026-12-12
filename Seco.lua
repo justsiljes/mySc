@@ -11,12 +11,13 @@ local Settings = {
 	StopOnShoot = true,         -- إطفاء تلقائي عند الضغط على زر الإطلاق الأيسر
 	
 	-- إعدادات الدقة والنعومة
-	BaseAssist = 0.08,          -- مساعدة أساسية خفيفة لتقليل تضييع الطلقات عند ثبات اليد
+	BaseAssist = 0.08,          -- مساعدة أساسية خفيفة
 	AssistStrength = 0.40,      -- قوة المساعدة الإضافية مع حركة يدك
 	MinMouseMove = 0.3,         -- أقل حركة ماوس لتفعيل المساعدة الإضافية
+	HeadOffset = Vector3.new(0, 0.25, 0), -- رفع نقطة الاستهداف لأعلى الرأس قليلاً لضمان الهيدشوت
 	
 	-- إعدادات البحث
-	FOVRadius = 64,            -- نطاق الالتقاط بالبكسل
+	FOVRadius = 64,             -- نطاق الالتقاط بالبكسل
 	MaxDistance = 552,          -- أقصى مسافة للهدف
 	TargetPart = "Head",        -- "Head" أو "HumanoidRootPart"
 	TeamCheck = false           -- تجاهل فريقك
@@ -62,7 +63,8 @@ local function getClosestPlayer()
 		if humanoid and humanoid.Health > 0 and targetPart then
 			local worldDist = (targetPart.Position - Camera.CFrame.Position).Magnitude
 			if worldDist <= Settings.MaxDistance then
-				local screenPos, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
+				local aimPos = targetPart.Position + Settings.HeadOffset
+				local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
 				if onScreen then
 					local distFromCenter = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
 					if distFromCenter < shortestDistance and isVisible(targetPart, character) then
@@ -117,7 +119,8 @@ RunService.RenderStepped:Connect(function(dt)
 		return
 	end
 
-	local screenPos, onScreen = Camera:WorldToViewportPoint(lockedTarget.Position)
+	local aimPos = lockedTarget.Position + Settings.HeadOffset
+	local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
 	if not onScreen then
 		stopAssist()
 		return
@@ -126,16 +129,15 @@ RunService.RenderStepped:Connect(function(dt)
 	local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
 	local distFromCenter = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
 
-	-- منطقة توقف ديناميكية تتناسب مع المسافة (تصغر كلما ابتعد الخصم)
-	local worldDist = (lockedTarget.Position - Camera.CFrame.Position).Magnitude
-	local dynamicDeadzone = math.clamp(400 / math.max(worldDist, 1), 2, 10)
+	-- منطقة توقف ديناميكية مضبوطة لزاوية رؤية 107
+	local worldDist = (aimPos - Camera.CFrame.Position).Magnitude
+	local dynamicDeadzone = math.clamp(250 / math.max(worldDist, 1), 1.5, 7)
 
 	if distFromCenter <= dynamicDeadzone then
 		stopAssist()
 		return
 	end
 
-	-- دمج المساعدة الأساسية الخفيفة مع حركة يدك الفعلية
 	local mouseDelta = UserInputService:GetMouseDelta()
 	local moveSpeed = mouseDelta.Magnitude
 	
@@ -147,6 +149,6 @@ RunService.RenderStepped:Connect(function(dt)
 	local baseAlpha = 1 - math.exp(-Settings.BaseAssist * 60 * dt)
 	local totalAlpha = math.clamp(baseAlpha + handAlpha, 0, 0.35)
 
-	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, lockedTarget.Position)
+	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
 end)
