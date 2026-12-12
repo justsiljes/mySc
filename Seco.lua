@@ -7,8 +7,8 @@ local Camera = workspace.CurrentCamera
 
 local Settings = {
 	ToggleKey = Enum.KeyCode.K, -- زر التشغيل والإطفاء
-	MaxDuration = 0.3,          -- أقصى مدة تشغيل بالثواني
-	Smoothness = 0.15,          -- القيمة المبدئية (تُعدّل بالأسهم أثناء اللعب)
+	MaxDuration = 0.4,          -- أقصى مدة تشغيل (0.4 ثانية)
+	Smoothness = 0.24,          -- متوازن: سريع بالبداية وناعم عند الوصول للهدف
 	FOVRadius = 150,            -- نطاق الالتقاط بالبكسل من منتصف الشاشة
 	MaxDistance = 200,          -- أقصى مسافة للهدف
 	TargetPart = "Head",        -- "Head" أو "HumanoidRootPart"
@@ -23,10 +23,8 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	
 	if input.KeyCode == Settings.ToggleKey then
 		if isActive then
-			-- إطفاء يدوي إذا ضغطت K وهو شغال
 			isActive = false
 		else
-			-- تشغيل وبدء حساب الـ 0.3 ثانية
 			isActive = true
 			activationTime = os.clock()
 		end
@@ -85,7 +83,6 @@ end
 RunService.RenderStepped:Connect(function(dt)
 	if not isActive then return end
 
-	-- إطفاء تلقائي فور تجاوز 0.3 ثانية
 	if os.clock() - activationTime >= Settings.MaxDuration then
 		isActive = false
 		return
