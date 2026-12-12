@@ -9,11 +9,11 @@ local Settings = {
 	ToggleKey = Enum.KeyCode.K, -- زر التشغيل والإطفاء
 	MaxDuration = 0.3,          -- أقصى مدة تشغيل (0.3 ثانية)
 	
-	-- إعدادات الحركة البشرية (عدّل هنا لو احتجت)
-	TurnSpeed = 160,            -- سرعة الدوران الثابتة (درجة/ثانية) - جرّب بين 130 و 200
-	EaseInTime = 0.035,         -- مدة البداية الناعمة بالثواني لتفادي القفزة المفاجئة
-	Deadzone = 12,              -- مسافة التوقف بالبكسل حول الرأس (تمنع الـ Lock تماماً)
-	StopOnShoot = true,         -- إطفاء تلقائي فور ضغط زر إطلاق النار الأيسر
+	-- إعدادات الحركة المربوطة بيدك
+	AssistStrength = 0.35,      -- قوة المساعدة كنسبة من حركة يدك (0.2 خفيف جداً | 0.4 متوازن | 0.6 قوي)
+	MinMouseMove = 0.5,         -- أقل حركة ماوس مطلوبة ليشتغل السكربت (يمنع الحركة عند الوقوف)
+	Deadzone = 12,              -- مسافة التوقف بالبكسل حول الرأس
+	StopOnShoot = true,         -- إطفاء تلقائي عند الضغط على زر الإطلاق الأيسر
 	
 	-- إعدادات البحث
 	FOVRadius = 64,            -- نطاق الالتقاط بالبكسل
@@ -81,7 +81,6 @@ end
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
 	
-	-- إطفاء تلقائي عند إطلاق النار (يتناسق مع الماكرو)
 	if Settings.StopOnShoot and input.UserInputType == Enum.UserInputType.MouseButton1 then
 		if isActive then
 			stopAssist()
@@ -93,7 +92,6 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		if isActive then
 			stopAssist()
 		else
-			-- اختيار الهدف مرة واحدة فقط عند الضغط
 			local target, char = getClosestPlayer()
 			if target then
 				lockedTarget = target
@@ -105,23 +103,29 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 end)
 
-RunService.RenderStepped:Connect(function(dt)
+RunService.RenderStepped:Connect(function()
 	if not isActive then return end
 
-	local elapsed = os.clock() - activationTime
-	if elapsed >= Settings.MaxDuration then
+	if os.clock() - activationTime >= Settings.MaxDuration then
 		stopAssist()
 		return
 	end
 
-	-- التأكد أن الهدف المثبت لا يزال حياً ومرئياً
 	local humanoid = lockedCharacter and lockedCharacter:FindFirstChildOfClass("Humanoid")
 	if not lockedTarget or not lockedTarget.Parent or not humanoid or humanoid.Health <= 0 or not isVisible(lockedTarget, lockedCharacter) then
 		stopAssist()
 		return
 	end
 
-	-- فحص منطقة التوقف (Deadzone) لمنع الـ Lock
+	-- قراءة حركة الماوس الفعلية في هذا الفريم
+	local mouseDelta = UserInputService:GetMouseDelta()
+	local moveSpeed = mouseDelta.Magnitude
+
+	-- إذا لم تحرك الماوس، لا يفعل السكربت شيئاً (يمنع الحركة الروبوتية تماماً)
+	if moveSpeed < Settings.MinMouseMove then
+		return
+	end
+
 	local screenPos, onScreen = Camera:WorldToViewportPoint(lockedTarget.Position)
 	if not onScreen then
 		stopAssist()
@@ -130,23 +134,16 @@ RunService.RenderStepped:Connect(function(dt)
 
 	local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
 	local distFromCenter = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
+
 	if distFromCenter <= Settings.Deadzone then
 		stopAssist()
 		return
 	end
 
-	-- حساب الدوران بسرعة زاوية ثابتة + بداية ناعمة (Ease-In)
-	local camPos = Camera.CFrame.Position
-	local currentLook = Camera.CFrame.LookVector
-	local desiredLook = (lockedTarget.Position - camPos).Unit
+	-- حساب نسبة المساعدة بناءً على سرعة يدك الفعلية فقط
+	local assistPixels = moveSpeed * Settings.AssistStrength
+	local alpha = math.clamp(assistPixels / distFromCenter, 0, 0.35)
 
-	local angle = math.acos(math.clamp(currentLook:Dot(desiredLook), -1, 1))
-	if angle > 0.0001 then
-		local easeIn = math.clamp(elapsed / Settings.EaseInTime, 0.15, 1)
-		local maxStep = math.rad(Settings.TurnSpeed) * easeIn * dt
-		local alpha = math.min(1, maxStep / angle)
-
-		local targetCFrame = CFrame.lookAt(camPos, lockedTarget.Position)
-		Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, alpha)
-	end
+	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, lockedTarget.Position)
+	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, alpha)
 end)
