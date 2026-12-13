@@ -15,11 +15,11 @@ local Settings = {
 	BaseAssist = 0.22,          -- سحب أساسي خفيف وناعم
 	AssistStrength = 0.55,      -- قوة المساعدة الإضافية مع حركة يدك
 	MinMouseMove = 0.15,        -- أقل حركة ماوس لتفعيل المساعدة الإضافية
-	HeadHeightRatio = 0.08,     -- فوق منتصف الرأس بقليل
-	PredictionFactor = 0.045,   -- تنبؤ خفيف بحركة الهدف
+	HeadHeightRatio = 0.17,     -- فوق منتصف الرأس بقليل
+	PredictionFactor = 0.038,   -- تنبؤ خفيف بحركة الهدف
 	
 	-- إعدادات البحث
-	FOVRadius = 97,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
+	FOVRadius = 105,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
 	MaxDistance = 552,
 	TargetPart = "Head",
 	TeamCheck = false,
