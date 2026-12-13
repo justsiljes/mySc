@@ -7,7 +7,7 @@ local Camera = workspace.CurrentCamera
 
 local Settings = {
 	ToggleKey = Enum.KeyCode.K, -- زر التشغيل
-	MaxDuration = 0.3,          -- أقصى مدة تشغيل
+	MaxDuration = 0.4,          -- أقصى مدة تشغيل
 	StopOnShoot = true,         -- إطفاء تلقائي عند الضغط على زر الإطلاق الأيسر
 	
 	-- إعدادات الدقة والنعومة
@@ -17,7 +17,7 @@ local Settings = {
 	HeadOffset = Vector3.new(0, 0.25, 0), -- رفع نقطة الاستهداف لأعلى الرأس قليلاً لضمان الهيدشوت
 	
 	-- إعدادات البحث
-	FOVRadius = 64,             -- نطاق الالتقاط بالبكسل
+	FOVRadius = 70,             -- نطاق الالتقاط بالبكسل
 	MaxDistance = 552,          -- أقصى مسافة للهدف
 	TargetPart = "Head",        -- "Head" أو "HumanoidRootPart"
 	TeamCheck = false           -- تجاهل فريقك
