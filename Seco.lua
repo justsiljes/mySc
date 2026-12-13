@@ -7,24 +7,25 @@ local Camera = workspace.CurrentCamera
 
 local Settings = {
 	ToggleKey = Enum.KeyCode.K, -- زر التشغيل
-	MaxDuration = 0.45,         -- أقصى مدة تشغيل
+	MaxDuration = 0.55,         -- مدة كافية لإكمال السحبة على الرأس دون انقطاع مبكر
 	StopOnShoot = true,         -- إطفاء تلقائي بعد الإطلاق
-	ShootReleaseDelay = 0.08,   -- مهلة قصيرة لضمان خروج الطلقة على الهدف
+	ShootReleaseDelay = 0.07,   -- مهلة خروج الطلقة قبل الإطفاء
 	
-	-- إعدادات الدقة والنعومة (مطابقة لحركة اليد)
-	BaseAssist = 0.22,          -- سحب أساسي خفيف وناعم
-	AssistStrength = 0.55,      -- قوة المساعدة الإضافية مع حركة يدك
-	MinMouseMove = 0.15,        -- أقل حركة ماوس لتفعيل المساعدة الإضافية
-	HeadHeightRatio = 0.17,     -- فوق منتصف الرأس بقليل
-	PredictionFactor = 0.038,   -- تنبؤ خفيف بحركة الهدف
+	-- إعدادات الدقة والنعومة (قوية في التثبيت، ناعمة في البداية)
+	BaseAssist = 0.26,          -- سحب أساسي أقوى قليلاً لكنه متدرج
+	AssistStrength = 0.72,      -- استجابة أعلى لحركة يدك بالماوس
+	CloseRangeMagnet = 0.16,    -- تعزيز إضافي ناعم فقط عندما يقترب المؤشر من الرأس
+	MinMouseMove = 0.12,        -- حساسية عالية لأقل حركة من يدك
+	HeadHeightRatio = 0.21,     -- منتصف الرأس تماماً (يمنع طلقات الرقبة)
+	PredictionFactor = 0.0,     -- 0 للأسلحة الفورية (Raycast) حتى لا يسبق الرأس في الفراغ
 	
 	-- إعدادات البحث
-	FOVRadius = 105,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
+	FOVRadius = 110,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
 	MaxDistance = 552,
 	TargetPart = "Head",
 	TeamCheck = false,
 	
-	ShowFOVCircle = false        -- إظهار دائرة الـ FOV اللي تتحرك مع الماوس للتجربة
+	ShowFOVCircle = false       -- إظهار دائرة الـ FOV اللي تتحرك مع الماوس
 }
 
 local isActive = false
@@ -33,13 +34,12 @@ local shootStopTime = nil
 local lockedTarget = nil
 local lockedCharacter = nil
 
--- دائرة بصرية تتحرك مع الماوس توضح لك نطاق الالتقاط الفعلي
 local fovCircle = nil
 local fovStroke = nil
 if Settings.ShowFOVCircle then
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "MouseFOVVisual"
-	gui.IgnoreGuiInset = true -- مهم جداً عشان يتطابق 100% مع GetMouseLocation
+	gui.IgnoreGuiInset = true
 	gui.ResetOnSpawn = false
 	gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 	
@@ -63,10 +63,10 @@ end
 local function updateVisualState(locked)
 	if not fovStroke then return end
 	if locked then
-		fovStroke.Color = Color3.fromRGB(0, 255, 120) -- أخضر عند الإمساك بهدف
+		fovStroke.Color = Color3.fromRGB(0, 255, 120)
 		fovStroke.Transparency = 0.2
 	else
-		fovStroke.Color = Color3.fromRGB(255, 255, 255) -- أبيض في الوضع العادي
+		fovStroke.Color = Color3.fromRGB(255, 255, 255)
 		fovStroke.Transparency = 0.55
 	end
 end
@@ -81,8 +81,11 @@ end
 
 local function getAimPosition(targetPart)
 	local verticalOffset = Vector3.new(0, targetPart.Size.Y * Settings.HeadHeightRatio, 0)
+	if Settings.PredictionFactor <= 0 then
+		return targetPart.Position + verticalOffset
+	end
 	local velocity = targetPart.AssemblyLinearVelocity
-	local horizontalVel = Vector3.new(velocity.X, velocity.Y * 0.25, velocity.Z)
+	local horizontalVel = Vector3.new(velocity.X, velocity.Y * 0.2, velocity.Z)
 	return targetPart.Position + verticalOffset + (horizontalVel * Settings.PredictionFactor)
 end
 
@@ -98,7 +101,6 @@ local function isVisible(targetPart, targetCharacter)
 	return result and result.Instance:IsDescendantOf(targetCharacter)
 end
 
--- البحث عن أقرب لاعب لموقع الماوس الحالي (وليس منتصف الشاشة)
 local function getClosestPlayerToMouse()
 	local closestPart = nil
 	local closestChar = nil
@@ -117,7 +119,6 @@ local function getClosestPlayerToMouse()
 			local worldDist = (targetPart.Position - Camera.CFrame.Position).Magnitude
 			if worldDist <= Settings.MaxDistance then
 				local aimPos = getAimPosition(targetPart)
-				-- WorldToViewportPoint يطابق إحداثيات GetMouseLocation بدقة حتى مع تغيير Camera.FieldOfView إلى 84
 				local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
 				if onScreen then
 					local distFromMouse = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
@@ -164,7 +165,6 @@ end)
 RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.Value + 1, function(dt)
 	local mousePos = UserInputService:GetMouseLocation()
 	
-	-- تحريك دائرة الـ FOV مع الماوس في كل إطار
 	if fovCircle then
 		fovCircle.Position = UDim2.fromOffset(mousePos.X, mousePos.Y)
 	end
@@ -195,12 +195,12 @@ RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.
 		return
 	end
 
-	-- حساب المسافة بين الرأس وموقع الماوس الفعلي
-	local distFromMouse = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
+	local target2D = Vector2.new(screenPos.X, screenPos.Y)
+	local distFromMouse = (target2D - mousePos).Magnitude
 
-	-- منطقة توقف مضبوطة لـ FOV 84
+	-- منطقة توقف أصغر وأدق داخل منتصف الرأس
 	local worldDist = (aimPos - Camera.CFrame.Position).Magnitude
-	local dynamicDeadzone = math.clamp(115 / math.max(worldDist, 1), 0.8, 3.2)
+	local dynamicDeadzone = math.clamp(85 / math.max(worldDist, 1), 0.6, 2.2)
 
 	if distFromMouse <= dynamicDeadzone then
 		stopAssist()
@@ -212,11 +212,15 @@ RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.
 	
 	local handAlpha = 0
 	if moveSpeed >= Settings.MinMouseMove then
-		handAlpha = (moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 10)
+		handAlpha = (moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 8)
 	end
 
+	-- تعزيز تدريجي ناعم كلما اقترب المؤشر من الرأس لتعويض تباطؤ Lerp في النهاية
+	local proximityFactor = math.clamp(1 - (distFromMouse / Settings.FOVRadius), 0, 1)
+	local magnetAlpha = (proximityFactor ^ 1.5) * Settings.CloseRangeMagnet
+
 	local baseAlpha = 1 - math.exp(-Settings.BaseAssist * 60 * dt)
-	local totalAlpha = math.clamp(baseAlpha + handAlpha, 0, 0.55)
+	local totalAlpha = math.clamp(baseAlpha + handAlpha + magnetAlpha, 0, 0.68)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
