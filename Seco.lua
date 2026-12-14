@@ -7,17 +7,18 @@ local Camera = workspace.CurrentCamera
 
 local Settings = {
 	ToggleKey = Enum.KeyCode.K, -- زر التشغيل
-	MaxDuration = 0.55,         -- مدة كافية لإكمال السحبة على الرأس دون انقطاع مبكر
+	MaxDuration = 0.55,         -- أقصى مدة تشغيل
 	StopOnShoot = true,         -- إطفاء تلقائي بعد الإطلاق
-	ShootReleaseDelay = 0.07,   -- مهلة خروج الطلقة قبل الإطفاء
+	ShootReleaseDelay = 0.05,   -- مهلة خروج الطلقة قبل الإطفاء
 	
-	-- إعدادات الدقة والنعومة (قوية في التثبيت، ناعمة في البداية)
-	BaseAssist = 0.26,          -- سحب أساسي أقوى قليلاً لكنه متدرج
-	AssistStrength = 0.72,      -- استجابة أعلى لحركة يدك بالماوس
-	CloseRangeMagnet = 0.16,    -- تعزيز إضافي ناعم فقط عندما يقترب المؤشر من الرأس
-	MinMouseMove = 0.12,        -- حساسية عالية لأقل حركة من يدك
+	-- إعدادات الدقة والنعومة (متوازنة مع تسلسل الماكرو السريع)
+	BaseAssist = 0.30,          -- سحب أساسي متوازن وناعم
+	AssistStrength = 0.80,      -- استجابة قوية ومطابقة لحركة يدك
+	CloseRangeMagnet = 0.17,    -- تثبيت ناعم عند الاقتراب من الرأس
+	RampUpTime = 0.07,          -- تدرج ناعم في بداية التفعيل لمنع القفز المفاجئ
+	MinMouseMove = 0.10,        -- حساسية عالية لأقل حركة من يدك
 	HeadHeightRatio = 0.21,     -- منتصف الرأس تماماً (يمنع طلقات الرقبة)
-	PredictionFactor = 0.0,     -- 0 للأسلحة الفورية (Raycast) حتى لا يسبق الرأس في الفراغ
+	PredictionFactor = 0.0,     -- 0 للأسلحة الفورية (Raycast)
 	
 	-- إعدادات البحث
 	FOVRadius = 110,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
@@ -198,7 +199,7 @@ RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.
 	local target2D = Vector2.new(screenPos.X, screenPos.Y)
 	local distFromMouse = (target2D - mousePos).Magnitude
 
-	-- منطقة توقف أصغر وأدق داخل منتصف الرأس
+	-- منطقة توقف دقيقة داخل منتصف الرأس
 	local worldDist = (aimPos - Camera.CFrame.Position).Magnitude
 	local dynamicDeadzone = math.clamp(85 / math.max(worldDist, 1), 0.6, 2.2)
 
@@ -215,12 +216,16 @@ RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.
 		handAlpha = (moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 8)
 	end
 
-	-- تعزيز تدريجي ناعم كلما اقترب المؤشر من الرأس لتعويض تباطؤ Lerp في النهاية
+	-- تعزيز تدريجي ناعم كلما اقترب المؤشر من الرأس
 	local proximityFactor = math.clamp(1 - (distFromMouse / Settings.FOVRadius), 0, 1)
-	local magnetAlpha = (proximityFactor ^ 1.5) * Settings.CloseRangeMagnet
+	local magnetAlpha = (proximityFactor ^ 1.35) * Settings.CloseRangeMagnet
+
+	-- تدرّج ناعم في بداية التفعيل حتى لا تقفز الكاميرا فجأة
+	local elapsed = now - activationTime
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.35, 1)
 
 	local baseAlpha = 1 - math.exp(-Settings.BaseAssist * 60 * dt)
-	local totalAlpha = math.clamp(baseAlpha + handAlpha + magnetAlpha, 0, 0.68)
+	local totalAlpha = math.clamp((baseAlpha + handAlpha + magnetAlpha) * ramp, 0, 0.78)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
