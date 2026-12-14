@@ -21,7 +21,7 @@ local Settings = {
 	PredictionFactor = 0.0,     -- 0 للأسلحة الفورية (Raycast)
 	
 	-- إعدادات البحث
-	FOVRadius = 90,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
+	FOVRadius = 98,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
 	MaxDistance = 557,
 	TargetPart = "Head",
 	TeamCheck = false,
