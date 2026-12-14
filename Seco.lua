@@ -7,25 +7,24 @@ local Camera = workspace.CurrentCamera
 
 local Settings = {
 	ToggleKey = Enum.KeyCode.K, -- زر التشغيل
-	MaxDuration = 0.55,         -- أقصى مدة تشغيل
+	MaxDuration = 0.478,         -- أقصى مدة تشغيل
 	StopOnShoot = true,         -- إطفاء تلقائي بعد الإطلاق
 	ShootReleaseDelay = 0.05,   -- مهلة خروج الطلقة قبل الإطفاء
 	
-	-- إعدادات الدقة والنعومة
-	BaseAssist = 0.34,          -- سحب أساسي قوي ومتماسك
-	AssistStrength = 0.85,      -- استجابة عالية لحركة يدك بالماوس
-	CloseRangeMagnet = 0.24,    -- تثبيت قوي قرب الرأس لمنع نزول الطلقات للرقبة
-	RampUpTime = 0.05,          -- تدرج سريع وسلس في البداية
-	MinMouseMove = 0.10,        -- أقل حركة ماوس لتفعيل المساعدة الإضافية
-	HeadHeightRatio = 0.26,     -- أعلى من منتصف الرأس بقليل لتفادي الرقبة ودمج 39
+	-- إعدادات الدقة والنعومة (متوازنة مع تسلسل الماكرو السريع)
+	BaseAssist = 0.30,          -- سحب أساسي متوازن وناعم
+	AssistStrength = 0.80,      -- استجابة قوية ومطابقة لحركة يدك
+	CloseRangeMagnet = 0.17,    -- تثبيت ناعم عند الاقتراب من الرأس
+	RampUpTime = 0.07,          -- تدرج ناعم في بداية التفعيل لمنع القفز المفاجئ
+	MinMouseMove = 0.10,        -- حساسية عالية لأقل حركة من يدك
+	HeadHeightRatio = 0.21,     -- منتصف الرأس تماماً (يمنع طلقات الرقبة)
 	PredictionFactor = 0.0,     -- 0 للأسلحة الفورية (Raycast)
 	
-	-- إعدادات البحث والفلترة
-	FOVRadius = 105,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
-	MaxDistance = 552,
+	-- إعدادات البحث
+	FOVRadius = 110,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
+	MaxDistance = 557,
 	TargetPart = "Head",
 	TeamCheck = false,
-	IgnoreSeated = true,        -- تجاهل اللاعبين الجالسين حتى لا يشبك عليهم بالغلط
 	
 	ShowFOVCircle = false       -- إظهار دائرة الـ FOV اللي تتحرك مع الماوس
 }
@@ -81,13 +80,6 @@ local function stopAssist()
 	updateVisualState(false)
 end
 
-local function isCharacterSeated(humanoid)
-	if not humanoid then return false end
-	if humanoid.Sit then return true end
-	local state = humanoid:GetState()
-	return state == Enum.HumanoidStateType.Seated
-end
-
 local function getAimPosition(targetPart)
 	local verticalOffset = Vector3.new(0, targetPart.Size.Y * Settings.HeadHeightRatio, 0)
 	if Settings.PredictionFactor <= 0 then
@@ -113,10 +105,8 @@ end
 local function getClosestPlayerToMouse()
 	local closestPart = nil
 	local closestChar = nil
-	local bestScore = math.huge
+	local shortestDistance = Settings.FOVRadius
 	local mousePos = UserInputService:GetMouseLocation()
-	local camLook = Camera.CFrame.LookVector
-	local camPos = Camera.CFrame.Position
 
 	for _, player in ipairs(Players:GetPlayers()) do
 		if player == LocalPlayer then continue end
@@ -127,31 +117,16 @@ local function getClosestPlayerToMouse()
 		local targetPart = character and character:FindFirstChild(Settings.TargetPart)
 
 		if humanoid and humanoid.Health > 0 and targetPart then
-			if Settings.IgnoreSeated and isCharacterSeated(humanoid) then
-				continue
-			end
-
-			local toTarget = targetPart.Position - camPos
-			local worldDist = toTarget.Magnitude
-			if worldDist <= Settings.MaxDistance and worldDist > 0.1 then
-				-- استبعاد الأهداف الموجودة خلف اتجاه الكاميرا
-				local forwardDot = camLook:Dot(toTarget.Unit)
-				if forwardDot <= 0.15 then
-					continue
-				end
-
+			local worldDist = (targetPart.Position - Camera.CFrame.Position).Magnitude
+			if worldDist <= Settings.MaxDistance then
 				local aimPos = getAimPosition(targetPart)
 				local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
 				if onScreen then
 					local distFromMouse = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
-					if distFromMouse < Settings.FOVRadius and isVisible(targetPart, character) then
-						-- إعطاء أفضلية للهدف الأقرب للماوس والأكثر توافقاً مع خط النظر
-						local score = distFromMouse * (1.25 - (forwardDot * 0.25))
-						if score < bestScore then
-							bestScore = score
-							closestPart = targetPart
-							closestChar = character
-						end
+					if distFromMouse < shortestDistance and isVisible(targetPart, character) then
+						shortestDistance = distFromMouse
+						closestPart = targetPart
+						closestChar = character
 					end
 				end
 			end
@@ -209,17 +184,7 @@ RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.
 	end
 
 	local humanoid = lockedCharacter and lockedCharacter:FindFirstChildOfClass("Humanoid")
-	if not lockedTarget or not lockedTarget.Parent or not humanoid or humanoid.Health <= 0 then
-		stopAssist()
-		return
-	end
-
-	if Settings.IgnoreSeated and isCharacterSeated(humanoid) then
-		stopAssist()
-		return
-	end
-
-	if not isVisible(lockedTarget, lockedCharacter) then
+	if not lockedTarget or not lockedTarget.Parent or not humanoid or humanoid.Health <= 0 or not isVisible(lockedTarget, lockedCharacter) then
 		stopAssist()
 		return
 	end
@@ -234,6 +199,7 @@ RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.
 	local target2D = Vector2.new(screenPos.X, screenPos.Y)
 	local distFromMouse = (target2D - mousePos).Magnitude
 
+	-- منطقة توقف دقيقة داخل منتصف الرأس
 	local worldDist = (aimPos - Camera.CFrame.Position).Magnitude
 	local dynamicDeadzone = math.clamp(85 / math.max(worldDist, 1), 0.6, 2.2)
 
@@ -250,14 +216,16 @@ RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.
 		handAlpha = (moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 8)
 	end
 
+	-- تعزيز تدريجي ناعم كلما اقترب المؤشر من الرأس
 	local proximityFactor = math.clamp(1 - (distFromMouse / Settings.FOVRadius), 0, 1)
 	local magnetAlpha = (proximityFactor ^ 1.35) * Settings.CloseRangeMagnet
 
+	-- تدرّج ناعم في بداية التفعيل حتى لا تقفز الكاميرا فجأة
 	local elapsed = now - activationTime
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.55, 1)
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.35, 1)
 
 	local baseAlpha = 1 - math.exp(-Settings.BaseAssist * 60 * dt)
-	local totalAlpha = math.clamp((baseAlpha + handAlpha + magnetAlpha) * ramp, 0, 0.80)
+	local totalAlpha = math.clamp((baseAlpha + handAlpha + magnetAlpha) * ramp, 0, 0.78)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
