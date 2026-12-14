@@ -26,7 +26,7 @@ local Settings = {
 	TargetPart = "Head",
 	TeamCheck = false,
 	
-	ShowFOVCircle = false       -- إظهار دائرة الـ FOV اللي تتحرك مع الماوس
+	ShowFOVCircle = true       -- إظهار دائرة الـ FOV اللي تتحرك مع الماوس
 }
 
 local isActive = false
