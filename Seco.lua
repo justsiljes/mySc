@@ -21,12 +21,12 @@ local Settings = {
 	PredictionFactor = 0.0,     -- 0 للأسلحة الفورية (Raycast)
 	
 	-- إعدادات البحث
-	FOVRadius = 98,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
+	FOVRadius = 102,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
 	MaxDistance = 557,
 	TargetPart = "Head",
 	TeamCheck = false,
 	
-	ShowFOVCircle = true       -- إظهار دائرة الـ FOV اللي تتحرك مع الماوس
+	ShowFOVCircle = false       -- إظهار دائرة الـ FOV اللي تتحرك مع الماوس
 }
 
 local isActive = false
