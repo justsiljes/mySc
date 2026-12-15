@@ -15,18 +15,19 @@ local Settings = {
 	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
 	ShootReleaseDelay = 0.04,          -- مهلة خروج الطلقة قبل الإطفاء
 
-	-- إعدادات الدقة والنعومة (أقوى في القريب مع الحفاظ على السموذنس ومنع الارتعاش)
-	BaseAssist = 0.145,                -- سحب أساسي متوازن أوضح في القريب
-	AssistStrength = 0.82,             -- استجابة أفضل مع حركة اليد في الفايتات القريبة
-	CloseRangeMagnet = 0.075,          -- تثبيت أنعم وأقوى قليلاً قرب الهدف
-	NearDistanceThreshold = 14,        -- يبدأ فقط في الالتحام القريب جداً (بدلاً من إضعافه مبكراً)
-	NearDistanceScale = 0.78,          -- إبقاء نسبة جيدة من السحب في القريب لتقليل ضياع الطلقات
-	RampUpTime = 0.08,                 -- تدرج بداية ناعم
+	-- إعدادات الدقة والنعومة (توازن بين قوة الوصول للرأس في القريب ومنع الشد القسري داخله)
+	BaseAssist = 0.135,                -- سحب أساسي متوازن
+	AssistStrength = 0.80,             -- استجابة متوازنة مع حركة اليد
+	CloseRangeMagnet = 0.055,          -- جذب خفيف يمنع عودة السحب المفاجئ في القريب
+	NearDistanceThreshold = 20,        -- مسافة بداية موازنة القريب (بالستود)
+	NearDistanceScale = 0.62,          -- يحافظ على قوة الوصول للرأس دون مبالغة
+	RampUpTime = 0.085,                -- تدرج بداية ناعم
 	MinMouseMove = 0.04,               -- حساسية مناسبة للحركات الدقيقة على حساسية منخفضة
-	HandSmoothness = 0.42,             -- تنعيم عالٍ لتقليل الارتعاش في الطلقات السريعة
-	ComfortRadius = 15,                -- منطقة راحة أدق حتى لا تضعف السحب مبكراً في القريب
-	ComfortFactor = 0.34,              -- تخفيف معتدل داخل منطقة الراحة ليظل الإيم ثابتاً
-	DirectionalAssistWeight = 0.55,    -- موازنة بين اتجاه اليد وتثبيت الطلقات في الفايتات القريبة
+	HandSmoothness = 0.42,             -- تنعيم عالٍ لمنع الارتعاش في الطلقات السريعة
+	BaseComfortRadius = 15,            -- نصف قطر الراحة الأساسي في المسافات المتوسطة والبعيدة
+	MaxCloseComfortRadius = 34,        -- توسع منطقة الراحة في القريب لتغطي حجم الرأس الكبير على الشاشة
+	ComfortFactor = 0.24,              -- تهدئة الشد القسري بمجرد دخول المؤشر على الرأس
+	DirectionalAssistWeight = 0.58,    -- الاعتماد على اتجاه حركة اليد الفعلية
 
 	-- إعدادات نقطة الإصابة وتفادي ضياع الطلقات
 	HeadHeightRatio = 0.21,            -- منتصف الرأس أو فوقه بقليل نسبةً لارتفاع الرأس
@@ -247,7 +248,7 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		local targetDir = toTarget2D / distFromMouse
 		local directionalAlignment = math.clamp(moveDir:Dot(targetDir), 0, 1)
 		local dirFactor = (1 - Settings.DirectionalAssistWeight) + (directionalAlignment * Settings.DirectionalAssistWeight)
-		rawHandAlpha = ((moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 10)) * dirFactor
+		rawHandAlpha = ((moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 12)) * dirFactor
 	end
 
 	local smoothStep = math.clamp(Settings.HandSmoothness * 60 * dt, 0, 1)
@@ -256,14 +257,14 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	local proximityFactor = math.clamp(1 - (distFromMouse / Settings.FOVRadius), 0, 1)
 	local magnetAlpha = (proximityFactor ^ 1.35) * Settings.CloseRangeMagnet
 
-	-- منطقة راحة قرب الرأس متوازنة في الفايتات القريبة
+	-- منطقة راحة ديناميكية: تتسع في القريب لتغطي حجم الرأس الكبير على الشاشة دون شد قسري للمنتصف
+	local dynamicComfortRadius = math.clamp(420 / math.max(worldDist, 1), Settings.BaseComfortRadius, Settings.MaxCloseComfortRadius)
 	local comfortScale = 1
-	if distFromMouse <= Settings.ComfortRadius then
-		local t = math.clamp(distFromMouse / math.max(Settings.ComfortRadius, 1), 0, 1)
+	if distFromMouse <= dynamicComfortRadius then
+		local t = math.clamp(distFromMouse / math.max(dynamicComfortRadius, 1), 0, 1)
 		comfortScale = Settings.ComfortFactor + (1 - Settings.ComfortFactor) * t
 	end
 
-	-- تقليل معتدل جداً فقط عند الالتحام القريب جداً لتقليل ضياع الطلقات دون إضعاف القتال القريب
 	local nearScale = 1
 	if worldDist < Settings.NearDistanceThreshold then
 		local distRatio = math.clamp(worldDist / math.max(Settings.NearDistanceThreshold, 1), 0, 1)
@@ -274,7 +275,7 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 
 	local combinedScale = comfortScale * nearScale
 	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * combinedScale
-	local totalAlpha = math.clamp((baseAlpha + smoothedHandAlpha + magnetAlpha * combinedScale) * ramp, 0, 0.52)
+	local totalAlpha = math.clamp((baseAlpha + smoothedHandAlpha * math.max(comfortScale, 0.45) + magnetAlpha * combinedScale) * ramp, 0, 0.48)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
