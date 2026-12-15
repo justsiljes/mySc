@@ -6,31 +6,38 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
 local Settings = {
-	ToggleKey = Enum.KeyCode.K, -- زر التشغيل
-	MaxDuration = 0.478,         -- أقصى مدة تشغيل
-	StopOnShoot = true,         -- إطفاء تلقائي بعد الإطلاق
-	ShootReleaseDelay = 0.05,   -- مهلة خروج الطلقة قبل الإطفاء
-	
-	-- إعدادات الدقة والنعومة (متوازنة مع تسلسل الماكرو السريع)
-	BaseAssist = 0.30,          -- سحب أساسي متوازن وناعم
-	AssistStrength = 0.80,      -- استجابة قوية ومطابقة لحركة يدك
-	CloseRangeMagnet = 0.201,    -- تثبيت ناعم عند الاقتراب من الرأس
-	RampUpTime = 0.09,          -- تدرج ناعم في بداية التفعيل لمنع القفز المفاجئ
-	MinMouseMove = 0.10,        -- حساسية عالية لأقل حركة من يدك
-	HeadHeightRatio = 0.21,     -- منتصف الرأس تماماً (يمنع طلقات الرقبة)
-	PredictionFactor = 0.0,     -- 0 للأسلحة الفورية (Raycast)
-	
-	-- إعدادات البحث
-	FOVRadius = 102,            -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
-	MaxDistance = 557,
-	TargetPart = "Head",
-	TeamCheck = false,
-	
-	ShowFOVCircle = false       -- إظهار دائرة الـ FOV اللي تتحرك مع الماوس
+	ToggleKey = Enum.KeyCode.K,        -- زر التشغيل
+	MaxDuration = 0.50,                -- أقصى مدة تشغيل
+	RequireShootToPull = true,         -- منع السحب الغريب إذا تم تفعيل الماكرو ولم يحدث إطلاق
+	NoShootGraceWindow = 0.14,         -- مهلة قصيرة جداً (بالثانية) لانتظار ضغطة الإطلاق بعد الضغط على K
+	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
+	ShootReleaseDelay = 0.05,          -- مهلة خروج الطلقة قبل الإطفاء
+
+	-- إعدادات الدقة والنعومة (سموذنس عالٍ + دعم لحركة اليد)
+	BaseAssist = 0.24,                 -- سحب أساسي متوازن وناعم
+	AssistStrength = 0.85,             -- استجابة قوية لحركة اليد نحو الهدف
+	CloseRangeMagnet = 0.14,           -- جذب خفيف قرب الهدف دون إجبار عنيف
+	RampUpTime = 0.07,                 -- تدرج ناعم في أول أجزاء الثانية لمنع القفزة المفاجئة
+	MinMouseMove = 0.08,               -- حساسية عالية لأقل حركة من الماوس
+	ComfortRadius = 14,                -- منطقة راحة (بالبكسل) قرب الرأس لتخفيف التمركز القسري
+	ComfortFactor = 0.30,              -- نسبة المساعدة داخل منطقة الراحة (0.30 = أخف بكثير ليبقى الإحساس طبيعياً)
+	DirectionalAssistWeight = 0.65,    -- زيادة تأثير توجيه حركة الماوس نحو الهدف
+
+	-- إعدادات نقطة الإصابة وتفادي ضياع الطلقات
+	HeadHeightRatio = 0.21,            -- منتصف الرأس أو فوقه بقليل نسبةً لارتفاع الرأس لتفادي الرقبة
+	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast) حتى لا يسبق الرأس في الفراغ
+
+	-- إعدادات البحث والتوافق مع FOV 84 وحركة الماوس
+	FOVRadius = 110,                   -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
+	MaxDistance = 552,                 -- أقصى مسافة للهدف
+	TargetPart = "Head",               -- الجزء المستهدف
+	TeamCheck = false,                 -- تجاهل لاعبي نفس الفريق
+	ShowFOVCircle = false              -- إظهار دائرة بصرية تتحرك مع الماوس وتراعي IgnoreGuiInset
 }
 
 local isActive = false
 local activationTime = 0
+local shootPressedTime = nil
 local shootStopTime = nil
 local lockedTarget = nil
 local lockedCharacter = nil
@@ -43,17 +50,17 @@ if Settings.ShowFOVCircle then
 	gui.IgnoreGuiInset = true
 	gui.ResetOnSpawn = false
 	gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
-	
+
 	fovCircle = Instance.new("Frame")
 	fovCircle.Size = UDim2.fromOffset(Settings.FOVRadius * 2, Settings.FOVRadius * 2)
 	fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
 	fovCircle.BackgroundTransparency = 1
 	fovCircle.Parent = gui
-	
+
 	local corner = Instance.new("UICorner")
 	corner.CornerRadius = UDim.new(1, 0)
 	corner.Parent = fovCircle
-	
+
 	fovStroke = Instance.new("UIStroke")
 	fovStroke.Thickness = 1.5
 	fovStroke.Color = Color3.fromRGB(255, 255, 255)
@@ -74,6 +81,7 @@ end
 
 local function stopAssist()
 	isActive = false
+	shootPressedTime = nil
 	shootStopTime = nil
 	lockedTarget = nil
 	lockedCharacter = nil
@@ -138,14 +146,20 @@ end
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
-	
-	if Settings.StopOnShoot and input.UserInputType == Enum.UserInputType.MouseButton1 then
-		if isActive and not shootStopTime then
-			shootStopTime = os.clock() + Settings.ShootReleaseDelay
+
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if isActive then
+			local now = os.clock()
+			if not shootPressedTime then
+				shootPressedTime = now
+			end
+			if Settings.StopOnShoot and not shootStopTime then
+				shootStopTime = now + Settings.ShootReleaseDelay
+			end
 		end
 		return
 	end
-	
+
 	if input.KeyCode == Settings.ToggleKey then
 		if isActive then
 			stopAssist()
@@ -155,6 +169,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 				lockedTarget = target
 				lockedCharacter = char
 				isActive = true
+				shootPressedTime = nil
 				shootStopTime = nil
 				activationTime = os.clock()
 				updateVisualState(true)
@@ -163,9 +178,9 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 end)
 
-RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.Value + 1, function(dt)
+RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Value + 1, function(dt)
 	local mousePos = UserInputService:GetMouseLocation()
-	
+
 	if fovCircle then
 		fovCircle.Position = UDim2.fromOffset(mousePos.X, mousePos.Y)
 	end
@@ -173,7 +188,15 @@ RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.
 	if not isActive then return end
 
 	local now = os.clock()
-	if now - activationTime >= Settings.MaxDuration then
+	local elapsed = now - activationTime
+
+	if elapsed >= Settings.MaxDuration then
+		stopAssist()
+		return
+	end
+
+	-- إذا تم تفعيل الماكرو ولم يتم الإطلاق ضمن المهلة المحددة، يتوقف السحب حتى لا يسحب بشكل غريب
+	if Settings.RequireShootToPull and not shootPressedTime and elapsed >= Settings.NoShootGraceWindow then
 		stopAssist()
 		return
 	end
@@ -197,9 +220,10 @@ RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.
 	end
 
 	local target2D = Vector2.new(screenPos.X, screenPos.Y)
-	local distFromMouse = (target2D - mousePos).Magnitude
+	local toTarget2D = target2D - mousePos
+	local distFromMouse = toTarget2D.Magnitude
 
-	-- منطقة توقف دقيقة داخل منتصف الرأس
+	-- منطقة توقف دقيقة في منتصف الرأس
 	local worldDist = (aimPos - Camera.CFrame.Position).Magnitude
 	local dynamicDeadzone = math.clamp(85 / math.max(worldDist, 1), 0.6, 2.2)
 
@@ -210,22 +234,36 @@ RunService:BindToRenderStep("MouseFOVHandAimAssist", Enum.RenderPriority.Camera.
 
 	local mouseDelta = UserInputService:GetMouseDelta()
 	local moveSpeed = mouseDelta.Magnitude
-	
-	local handAlpha = 0
-	if moveSpeed >= Settings.MinMouseMove then
-		handAlpha = (moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 8)
+
+	-- حساب توافق اتجاه حركة اليد مع اتجاه الهدف لتقليل السحب غير المنطقي
+	local directionalAlignment = 0
+	if moveSpeed >= Settings.MinMouseMove and distFromMouse > 0.001 then
+		local moveDir = mouseDelta / moveSpeed
+		local targetDir = toTarget2D / distFromMouse
+		directionalAlignment = math.clamp(moveDir:Dot(targetDir), 0, 1)
 	end
 
-	-- تعزيز تدريجي ناعم كلما اقترب المؤشر من الرأس
+	local handAlpha = 0
+	if moveSpeed >= Settings.MinMouseMove then
+		local dirFactor = (1 - Settings.DirectionalAssistWeight) + (directionalAlignment * Settings.DirectionalAssistWeight)
+		handAlpha = ((moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 8)) * dirFactor
+	end
+
 	local proximityFactor = math.clamp(1 - (distFromMouse / Settings.FOVRadius), 0, 1)
 	local magnetAlpha = (proximityFactor ^ 1.35) * Settings.CloseRangeMagnet
 
-	-- تدرّج ناعم في بداية التفعيل حتى لا تقفز الكاميرا فجأة
-	local elapsed = now - activationTime
+	-- منطقة راحة قرب الرأس: تخفف الشد القسري نحو المركز إذا كنت قريباً أصلاً
+	local comfortScale = 1
+	if distFromMouse <= Settings.ComfortRadius then
+		local t = math.clamp(distFromMouse / math.max(Settings.ComfortRadius, 1), 0, 1)
+		comfortScale = Settings.ComfortFactor + (1 - Settings.ComfortFactor) * t
+	end
+
+	-- تدرج ناعم في بداية التفعيل
 	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.35, 1)
 
-	local baseAlpha = 1 - math.exp(-Settings.BaseAssist * 60 * dt)
-	local totalAlpha = math.clamp((baseAlpha + handAlpha + magnetAlpha) * ramp, 0, 0.78)
+	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
+	local totalAlpha = math.clamp((baseAlpha + handAlpha + magnetAlpha * comfortScale) * ramp, 0, 0.78)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
