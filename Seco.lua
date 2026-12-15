@@ -7,6 +7,7 @@ local Camera = workspace.CurrentCamera
 
 -- مرجع إعدادات اللاعب (للتوضيح والموازنة مع استجابة اليد)
 -- DPI: 250 | Roblox Sensitivity: 1.67 | Sens Multiplier: 0.17
+-- ملاحظة: تسلسل الماكرو وزر P ومسافاته الزمنية تُدار خارج السكربت دون أي تدخل أو تعديل.
 local Settings = {
 	ToggleKey = Enum.KeyCode.K,        -- زر التشغيل
 	MaxDuration = 0.48,                -- أقصى مدة تشغيل
@@ -15,23 +16,29 @@ local Settings = {
 	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
 	ShootReleaseDelay = 0.04,          -- مهلة خروج الطلقة قبل الإطفاء
 
-	-- إعدادات الدقة والنعومة (توازن أدق لتجنب أسفل الرأس والتورسو في القريب)
-	BaseAssist = 0.155,                -- سحب أساسي يدعم الثبات في القريب
+	-- إعدادات الدقة والنعومة (سموذنس عالٍ + منطقة راحة ديناميكية + موازنة القرب)
+	BaseAssist = 0.155,                -- سحب أساسي متوازن
 	AssistStrength = 0.82,             -- استجابة متوازنة مع حركة اليد
-	CloseRangeMagnet = 0.06,           -- تثبيت خفيف يمنع انزلاق الطلقات للأسفل
+	CloseRangeMagnet = 0.06,           -- تثبيت خفيف قرب الهدف
 	NearDistanceThreshold = 20,        -- مسافة بداية موازنة القريب (بالستود)
-	NearDistanceScale = 0.72,          -- يحافظ على ثبات الطلقات في المسافات القريبة
+	NearDistanceScale = 0.72,          -- نسبة ثبات المسافات القريبة
 	RampUpTime = 0.08,                 -- تدرج بداية ناعم
 	MinMouseMove = 0.04,               -- حساسية مناسبة للحركات الدقيقة على حساسية منخفضة
-	HandSmoothness = 0.42,             -- تنعيم عالٍ لمنع الارتعاش في الطلقات السريعة
-	BaseComfortRadius = 14,            -- نصف قطر الراحة الأساسي
-	MaxCloseComfortRadius = 22,        -- منطقة راحة مضبوطة في القريب حتى لا يضعف السحب مبكراً
-	ComfortFactor = 0.38,              -- إبقاء مساعدة كافية داخل منطقة الراحة
-	DirectionalAssistWeight = 0.56,    -- موازنة بين اتجاه اليد وثبات نقطة الرأس
+	HandSmoothness = 0.42,             -- تنعيم عالٍ لتقليل الارتعاش في الطلقات السريعة
+	BaseComfortRadius = 14,            -- نصف قطر منطقة الراحة الأساسي
+	MaxCloseComfortRadius = 22,        -- أقصى اتساع لمنطقة الراحة في القريب
+	ComfortFactor = 0.38,              -- تخفيف الشد القسري داخل منطقة الراحة
+	DirectionalAssistWeight = 0.56,    -- وزن اتجاه حركة اليد نحو الهدف
 
-	-- إعدادات نقطة الإصابة وتفادي ضياع الطلقات
-	HeadHeightRatio = 0.25,            -- أعلى قليلاً من منتصف الرأس لتجنب أسفل الرأس والتورسو
-	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast)
+	-- إعدادات نقطة الإصابة والقفز وتفادي ضياع الطلقات
+	HeadHeightRatio = 0.25,            -- أعلى قليلاً من منتصف الرأس نسبةً لارتفاع الرأس لتفادي الرقبة والتورسو
+	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast) حتى لا يسبق الرأس أفقياً في الفراغ
+	JumpVerticalLead = 0.11,           -- تعويض عمودي خفيف ومضبوط فقط أثناء القفز أو السقوط في الهواء
+	JumpVerticalBoost = 1.28,          -- دعم إضافي للاستجابة العمودية عند قفز الخصم
+
+	-- إعدادات الكفر وفحص الرؤية
+	IgnoreNonCollidable = true,        -- تجاهل الأجزاء غير الصلبة (CanCollide == false) في فحص الرؤية
+	IgnoreTransparentParts = true,     -- تجاهل الأجزاء الشفافة بالكامل في فحص الرؤية
 
 	-- إعدادات البحث والتوافق مع FOV 84 وحركة الماوس
 	FOVRadius = 115,                   -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
@@ -96,26 +103,77 @@ local function stopAssist()
 	updateVisualState(false)
 end
 
-local function getAimPosition(targetPart)
-	local verticalOffset = Vector3.new(0, targetPart.Size.Y * Settings.HeadHeightRatio, 0)
-	if Settings.PredictionFactor <= 0 then
-		return targetPart.Position + verticalOffset
-	end
-	local velocity = targetPart.AssemblyLinearVelocity
-	local horizontalVel = Vector3.new(velocity.X, velocity.Y * 0.2, velocity.Z)
-	return targetPart.Position + verticalOffset + (horizontalVel * Settings.PredictionFactor)
+local function isCharacterAirborne(character, humanoid)
+	if not humanoid then return false end
+	local state = humanoid:GetState()
+	return state == Enum.HumanoidStateType.Jumping
+		or state == Enum.HumanoidStateType.Freefall
+		or state == Enum.HumanoidStateType.FallingDown
 end
 
-local function isVisible(targetPart, targetCharacter)
+local function getAimPosition(targetPart, targetCharacter, humanoid)
+	local verticalOffset = Vector3.new(0, targetPart.Size.Y * Settings.HeadHeightRatio, 0)
+	local baseAimPos = targetPart.Position + verticalOffset
+
+	-- تعويض عمودي خفيف فقط عند القفز أو السقوط مع إبقاء التنبؤ الأفقي 0 للأسلحة الفورية
+	if isCharacterAirborne(targetCharacter, humanoid) and Settings.JumpVerticalLead > 0 then
+		local velY = targetPart.AssemblyLinearVelocity.Y
+		if math.abs(velY) > 1.5 then
+			local jumpOffsetY = math.clamp(velY * Settings.JumpVerticalLead, -2.5, 3.0)
+			baseAimPos += Vector3.new(0, jumpOffsetY, 0)
+		end
+	end
+
+	if Settings.PredictionFactor <= 0 then
+		return baseAimPos
+	end
+
+	local velocity = targetPart.AssemblyLinearVelocity
+	local horizontalVel = Vector3.new(velocity.X, 0, velocity.Z)
+	return baseAimPos + (horizontalVel * Settings.PredictionFactor)
+end
+
+local function buildIgnoreList(targetCharacter)
+	local ignored = {LocalPlayer.Character, Camera}
+
+	if Settings.IgnoreNonCollidable or Settings.IgnoreTransparentParts then
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("BasePart") and not obj:IsDescendantOf(targetCharacter) then
+				local skipNonCollidable = Settings.IgnoreNonCollidable and (not obj.CanCollide)
+				local skipTransparent = Settings.IgnoreTransparentParts and (obj.Transparency >= 0.95)
+				if skipNonCollidable or skipTransparent then
+					table.insert(ignored, obj)
+				end
+			end
+		end
+	end
+
+	return ignored
+end
+
+local function isVisibleAtPoint(aimPos, targetCharacter)
 	local origin = Camera.CFrame.Position
-	local direction = targetPart.Position - origin
+	local toAim = aimPos - origin
+	local dist = toAim.Magnitude
+	if dist <= 0.001 then return true end
 
 	local rayParams = RaycastParams.new()
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
-	rayParams.FilterDescendantsInstances = {LocalPlayer.Character, Camera}
+	rayParams.FilterDescendantsInstances = buildIgnoreList(targetCharacter)
 
-	local result = workspace:Raycast(origin, direction, rayParams)
-	return result and result.Instance:IsDescendantOf(targetCharacter)
+	local result = workspace:Raycast(origin, toAim, rayParams)
+	if not result then
+		return true
+	end
+
+	-- إذا اصطدم الشعاع بالهدف أو بجزء تابع لشخصية الهدف نعتبره مرئياً
+	if result.Instance:IsDescendantOf(targetCharacter) then
+		return true
+	end
+
+	-- هامش أمان بسيط قرب نقطة التصويب لتجنب انقطاع القفل بسبب حافة دقيقة جداً
+	local hitToAim = (result.Position - aimPos).Magnitude
+	return hitToAim <= 0.25 and result.Distance >= (dist - 0.35)
 end
 
 local function getClosestPlayerToMouse()
@@ -135,11 +193,11 @@ local function getClosestPlayerToMouse()
 		if humanoid and humanoid.Health > 0 and targetPart then
 			local worldDist = (targetPart.Position - Camera.CFrame.Position).Magnitude
 			if worldDist <= Settings.MaxDistance then
-				local aimPos = getAimPosition(targetPart)
+				local aimPos = getAimPosition(targetPart, character, humanoid)
 				local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
 				if onScreen then
 					local distFromMouse = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
-					if distFromMouse < shortestDistance and isVisible(targetPart, character) then
+					if distFromMouse < shortestDistance and isVisibleAtPoint(aimPos, character) then
 						shortestDistance = distFromMouse
 						closestPart = targetPart
 						closestChar = character
@@ -215,12 +273,19 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	end
 
 	local humanoid = lockedCharacter and lockedCharacter:FindFirstChildOfClass("Humanoid")
-	if not lockedTarget or not lockedTarget.Parent or not humanoid or humanoid.Health <= 0 or not isVisible(lockedTarget, lockedCharacter) then
+	if not lockedTarget or not lockedTarget.Parent or not humanoid or humanoid.Health <= 0 then
 		stopAssist()
 		return
 	end
 
-	local aimPos = getAimPosition(lockedTarget)
+	local aimPos = getAimPosition(lockedTarget, lockedCharacter, humanoid)
+
+	-- إيقاف فوري إذا اختفى الهدف خلف كفر حقيقي
+	if not isVisibleAtPoint(aimPos, lockedCharacter) then
+		stopAssist()
+		return
+	end
+
 	local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
 	if not onScreen then
 		stopAssist()
@@ -241,6 +306,7 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 
 	local mouseDelta = UserInputService:GetMouseDelta()
 	local moveSpeed = mouseDelta.Magnitude
+	local airborne = isCharacterAirborne(lockedCharacter, humanoid)
 
 	local rawHandAlpha = 0
 	if moveSpeed >= Settings.MinMouseMove and distFromMouse > 0.001 then
@@ -248,7 +314,8 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		local targetDir = toTarget2D / distFromMouse
 		local directionalAlignment = math.clamp(moveDir:Dot(targetDir), 0, 1)
 		local dirFactor = (1 - Settings.DirectionalAssistWeight) + (directionalAlignment * Settings.DirectionalAssistWeight)
-		rawHandAlpha = ((moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 12)) * dirFactor
+		local verticalFactor = (airborne and math.abs(toTarget2D.Y) > math.abs(toTarget2D.X)) and Settings.JumpVerticalBoost or 1
+		rawHandAlpha = ((moveSpeed * Settings.AssistStrength * verticalFactor) / math.max(distFromMouse, 12)) * dirFactor
 	end
 
 	local smoothStep = math.clamp(Settings.HandSmoothness * 60 * dt, 0, 1)
@@ -273,7 +340,8 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.25, 1)
 
 	local combinedScale = comfortScale * nearScale
-	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * combinedScale
+	local verticalBaseBoost = airborne and 1.15 or 1
+	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * verticalBaseBoost * 60 * dt)) * combinedScale
 	local totalAlpha = math.clamp((baseAlpha + smoothedHandAlpha * math.max(comfortScale, 0.55) + magnetAlpha * combinedScale) * ramp, 0, 0.50)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
