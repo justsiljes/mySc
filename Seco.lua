@@ -36,9 +36,10 @@ local Settings = {
 	JumpVerticalLead = 0.11,           -- تعويض عمودي خفيف ومضبوط فقط أثناء القفز أو السقوط في الهواء
 	JumpVerticalBoost = 1.28,          -- دعم إضافي للاستجابة العمودية عند قفز الخصم
 
-	-- إعدادات الكفر وفحص الرؤية
+	-- إعدادات الكفر وفحص الرؤية (بدون مسح ثقيل لـ workspace)
 	IgnoreNonCollidable = true,        -- تجاهل الأجزاء غير الصلبة (CanCollide == false) في فحص الرؤية
 	IgnoreTransparentParts = true,     -- تجاهل الأجزاء الشفافة بالكامل في فحص الرؤية
+	MaxRaySteps = 6,                   -- حد أقصى لتخطي الأجزاء غير الصلبة أو الشفافة في شعاع واحد
 
 	-- إعدادات البحث والتوافق مع FOV 84 وحركة الماوس
 	FOVRadius = 115,                   -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
@@ -103,7 +104,7 @@ local function stopAssist()
 	updateVisualState(false)
 end
 
-local function isCharacterAirborne(character, humanoid)
+local function isCharacterAirborne(humanoid)
 	if not humanoid then return false end
 	local state = humanoid:GetState()
 	return state == Enum.HumanoidStateType.Jumping
@@ -111,12 +112,12 @@ local function isCharacterAirborne(character, humanoid)
 		or state == Enum.HumanoidStateType.FallingDown
 end
 
-local function getAimPosition(targetPart, targetCharacter, humanoid)
+local function getAimPosition(targetPart, humanoid)
 	local verticalOffset = Vector3.new(0, targetPart.Size.Y * Settings.HeadHeightRatio, 0)
 	local baseAimPos = targetPart.Position + verticalOffset
 
 	-- تعويض عمودي خفيف فقط عند القفز أو السقوط مع إبقاء التنبؤ الأفقي 0 للأسلحة الفورية
-	if isCharacterAirborne(targetCharacter, humanoid) and Settings.JumpVerticalLead > 0 then
+	if isCharacterAirborne(humanoid) and Settings.JumpVerticalLead > 0 then
 		local velY = targetPart.AssemblyLinearVelocity.Y
 		if math.abs(velY) > 1.5 then
 			local jumpOffsetY = math.clamp(velY * Settings.JumpVerticalLead, -2.5, 3.0)
@@ -133,47 +134,59 @@ local function getAimPosition(targetPart, targetCharacter, humanoid)
 	return baseAimPos + (horizontalVel * Settings.PredictionFactor)
 end
 
-local function buildIgnoreList(targetCharacter)
-	local ignored = {LocalPlayer.Character, Camera}
-
-	if Settings.IgnoreNonCollidable or Settings.IgnoreTransparentParts then
-		for _, obj in ipairs(workspace:GetDescendants()) do
-			if obj:IsA("BasePart") and not obj:IsDescendantOf(targetCharacter) then
-				local skipNonCollidable = Settings.IgnoreNonCollidable and (not obj.CanCollide)
-				local skipTransparent = Settings.IgnoreTransparentParts and (obj.Transparency >= 0.95)
-				if skipNonCollidable or skipTransparent then
-					table.insert(ignored, obj)
-				end
-			end
-		end
+local function shouldSkipHitPart(hitPart)
+	if not hitPart or not hitPart:IsA("BasePart") then
+		return false
 	end
-
-	return ignored
+	if Settings.IgnoreNonCollidable and (not hitPart.CanCollide) then
+		return true
+	end
+	if Settings.IgnoreTransparentParts and (hitPart.Transparency >= 0.95) then
+		return true
+	end
+	return false
 end
 
 local function isVisibleAtPoint(aimPos, targetCharacter)
 	local origin = Camera.CFrame.Position
-	local toAim = aimPos - origin
-	local dist = toAim.Magnitude
-	if dist <= 0.001 then return true end
+	local fullDelta = aimPos - origin
+	local totalDist = fullDelta.Magnitude
+	if totalDist <= 0.001 then return true end
+
+	local dirUnit = fullDelta / totalDist
+	local currentOrigin = origin
+	local remainingDist = totalDist
 
 	local rayParams = RaycastParams.new()
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
-	rayParams.FilterDescendantsInstances = buildIgnoreList(targetCharacter)
+	rayParams.FilterDescendantsInstances = {LocalPlayer.Character, Camera}
 
-	local result = workspace:Raycast(origin, toAim, rayParams)
-	if not result then
-		return true
+	for _ = 1, Settings.MaxRaySteps do
+		local result = workspace:Raycast(currentOrigin, dirUnit * remainingDist, rayParams)
+		if not result then
+			return true
+		end
+
+		if result.Instance:IsDescendantOf(targetCharacter) then
+			return true
+		end
+
+		if shouldSkipHitPart(result.Instance) then
+			local advance = result.Distance + 0.05
+			if advance >= remainingDist then
+				return true
+			end
+			currentOrigin = currentOrigin + (dirUnit * advance)
+			remainingDist = remainingDist - advance
+		else
+			-- هامش أمان بسيط قرب نقطة التصويب لتجنب انقطاع القفل بسبب حافة دقيقة جداً
+			local hitToAim = (result.Position - aimPos).Magnitude
+			local distFromStart = (result.Position - origin).Magnitude
+			return hitToAim <= 0.25 and distFromStart >= (totalDist - 0.35)
+		end
 	end
 
-	-- إذا اصطدم الشعاع بالهدف أو بجزء تابع لشخصية الهدف نعتبره مرئياً
-	if result.Instance:IsDescendantOf(targetCharacter) then
-		return true
-	end
-
-	-- هامش أمان بسيط قرب نقطة التصويب لتجنب انقطاع القفل بسبب حافة دقيقة جداً
-	local hitToAim = (result.Position - aimPos).Magnitude
-	return hitToAim <= 0.25 and result.Distance >= (dist - 0.35)
+	return false
 end
 
 local function getClosestPlayerToMouse()
@@ -193,7 +206,7 @@ local function getClosestPlayerToMouse()
 		if humanoid and humanoid.Health > 0 and targetPart then
 			local worldDist = (targetPart.Position - Camera.CFrame.Position).Magnitude
 			if worldDist <= Settings.MaxDistance then
-				local aimPos = getAimPosition(targetPart, character, humanoid)
+				local aimPos = getAimPosition(targetPart, humanoid)
 				local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
 				if onScreen then
 					local distFromMouse = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
@@ -278,9 +291,8 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		return
 	end
 
-	local aimPos = getAimPosition(lockedTarget, lockedCharacter, humanoid)
+	local aimPos = getAimPosition(lockedTarget, humanoid)
 
-	-- إيقاف فوري إذا اختفى الهدف خلف كفر حقيقي
 	if not isVisibleAtPoint(aimPos, lockedCharacter) then
 		stopAssist()
 		return
@@ -306,7 +318,7 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 
 	local mouseDelta = UserInputService:GetMouseDelta()
 	local moveSpeed = mouseDelta.Magnitude
-	local airborne = isCharacterAirborne(lockedCharacter, humanoid)
+	local airborne = isCharacterAirborne(humanoid)
 
 	local rawHandAlpha = 0
 	if moveSpeed >= Settings.MinMouseMove and distFromMouse > 0.001 then
