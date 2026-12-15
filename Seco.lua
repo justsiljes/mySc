@@ -15,25 +15,25 @@ local Settings = {
 	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
 	ShootReleaseDelay = 0.04,          -- مهلة خروج الطلقة قبل الإطفاء
 
-	-- إعدادات الدقة والنعومة (معايرة لحساسية منخفضة + حركة عشوائية + قرب الهدف)
-	BaseAssist = 0.11,                 -- سحب أساسي هادئ جداً
-	AssistStrength = 0.75,             -- استجابة متوازنة مع حركة اليد على حساسية 250 / 1.67 / 0.17
-	CloseRangeMagnet = 0.04,           -- جذب خفيف جداً لتقليل الأثر عند القرب والحركة العشوائية
-	NearDistanceThreshold = 28,        -- مسافة القرب (بالستود) التي يبدأ عندها تهدئة السحب أكثر
-	NearDistanceScale = 0.45,          -- نسبة تقليل السحب عند القرب لتفادي أثر الحركة العشوائية
-	RampUpTime = 0.09,                 -- تدرج بداية ناعم
+	-- إعدادات الدقة والنعومة (أقوى في القريب مع الحفاظ على السموذنس ومنع الارتعاش)
+	BaseAssist = 0.145,                -- سحب أساسي متوازن أوضح في القريب
+	AssistStrength = 0.82,             -- استجابة أفضل مع حركة اليد في الفايتات القريبة
+	CloseRangeMagnet = 0.075,          -- تثبيت أنعم وأقوى قليلاً قرب الهدف
+	NearDistanceThreshold = 14,        -- يبدأ فقط في الالتحام القريب جداً (بدلاً من إضعافه مبكراً)
+	NearDistanceScale = 0.78,          -- إبقاء نسبة جيدة من السحب في القريب لتقليل ضياع الطلقات
+	RampUpTime = 0.08,                 -- تدرج بداية ناعم
 	MinMouseMove = 0.04,               -- حساسية مناسبة للحركات الدقيقة على حساسية منخفضة
-	HandSmoothness = 0.42,             -- تنعيم أعلى لتقليل الارتعاش في الطلقات السريعة
-	ComfortRadius = 20,                -- منطقة راحة قرب الرأس
-	ComfortFactor = 0.18,              -- تخفيف قوي للشد القسري داخل منطقة الراحة
-	DirectionalAssistWeight = 0.60,    -- تركيز أكبر على اتجاه حركة يدك الفعلية
+	HandSmoothness = 0.42,             -- تنعيم عالٍ لتقليل الارتعاش في الطلقات السريعة
+	ComfortRadius = 15,                -- منطقة راحة أدق حتى لا تضعف السحب مبكراً في القريب
+	ComfortFactor = 0.34,              -- تخفيف معتدل داخل منطقة الراحة ليظل الإيم ثابتاً
+	DirectionalAssistWeight = 0.55,    -- موازنة بين اتجاه اليد وتثبيت الطلقات في الفايتات القريبة
 
 	-- إعدادات نقطة الإصابة وتفادي ضياع الطلقات
 	HeadHeightRatio = 0.21,            -- منتصف الرأس أو فوقه بقليل نسبةً لارتفاع الرأس
 	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast)
 
 	-- إعدادات البحث والتوافق مع FOV 84 وحركة الماوس
-	FOVRadius = 110,                   -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
+	FOVRadius = 115,                   -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
 	MaxDistance = 552,                 -- أقصى مسافة للهدف
 	TargetPart = "Head",               -- الجزء المستهدف
 	TeamCheck = false,                 -- تجاهل لاعبي نفس الفريق
@@ -256,14 +256,14 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	local proximityFactor = math.clamp(1 - (distFromMouse / Settings.FOVRadius), 0, 1)
 	local magnetAlpha = (proximityFactor ^ 1.35) * Settings.CloseRangeMagnet
 
-	-- منطقة راحة قرب الرأس لتخفيف الشد القسري
+	-- منطقة راحة قرب الرأس متوازنة في الفايتات القريبة
 	local comfortScale = 1
 	if distFromMouse <= Settings.ComfortRadius then
 		local t = math.clamp(distFromMouse / math.max(Settings.ComfortRadius, 1), 0, 1)
 		comfortScale = Settings.ComfortFactor + (1 - Settings.ComfortFactor) * t
 	end
 
-	-- تهدئة إضافية عندما تكون قريباً من الخصم لتقليل أثر الحركة العشوائية
+	-- تقليل معتدل جداً فقط عند الالتحام القريب جداً لتقليل ضياع الطلقات دون إضعاف القتال القريب
 	local nearScale = 1
 	if worldDist < Settings.NearDistanceThreshold then
 		local distRatio = math.clamp(worldDist / math.max(Settings.NearDistanceThreshold, 1), 0, 1)
@@ -274,7 +274,7 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 
 	local combinedScale = comfortScale * nearScale
 	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * combinedScale
-	local totalAlpha = math.clamp((baseAlpha + smoothedHandAlpha + magnetAlpha * combinedScale) * ramp, 0, 0.45)
+	local totalAlpha = math.clamp((baseAlpha + smoothedHandAlpha + magnetAlpha * combinedScale) * ramp, 0, 0.52)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
