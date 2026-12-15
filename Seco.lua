@@ -13,15 +13,16 @@ local Settings = {
 	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
 	ShootReleaseDelay = 0.05,          -- مهلة خروج الطلقة قبل الإطفاء
 
-	-- إعدادات الدقة والنعومة (سموذنس عالٍ + دعم لحركة اليد)
-	BaseAssist = 0.24,                 -- سحب أساسي متوازن وناعم
-	AssistStrength = 0.85,             -- استجابة قوية لحركة اليد نحو الهدف
-	CloseRangeMagnet = 0.14,           -- جذب خفيف قرب الهدف دون إجبار عنيف
-	RampUpTime = 0.07,                 -- تدرج ناعم في أول أجزاء الثانية لمنع القفزة المفاجئة
-	MinMouseMove = 0.08,               -- حساسية عالية لأقل حركة من الماوس
-	ComfortRadius = 14,                -- منطقة راحة (بالبكسل) قرب الرأس لتخفيف التمركز القسري
-	ComfortFactor = 0.30,              -- نسبة المساعدة داخل منطقة الراحة (0.30 = أخف بكثير ليبقى الإحساس طبيعياً)
-	DirectionalAssistWeight = 0.65,    -- زيادة تأثير توجيه حركة الماوس نحو الهدف
+	-- إعدادات الدقة والنعومة (لوك أهدأ، بدون تذبذب، مع دعم طبيعي لحركة اليد)
+	BaseAssist = 0.14,                 -- سحب أساسي أهدأ لتقليل قوة اللوك المباشرة
+	AssistStrength = 0.68,             -- استجابة متزنة لحركة اليد نحو الهدف
+	CloseRangeMagnet = 0.07,           -- جذب خفيف جداً قرب الهدف لتفادي الشد القسري
+	RampUpTime = 0.09,                 -- تدرج بداية أنعم لتفادي أي قفزة أو حركة تهديد
+	MinMouseMove = 0.12,               -- عتبة حركة الماوس لتقليل الضوضاء عند البطء الشديد
+	HandSmoothness = 0.28,             -- تنعيم حركة المساعدة اليدوية لمنع التذبذب عند الإيم البطيء
+	ComfortRadius = 18,                -- منطقة راحة أوسع قليلاً قرب الرأس
+	ComfortFactor = 0.22,              -- تخفيف الشد داخل منطقة الراحة بشكل أوضح
+	DirectionalAssistWeight = 0.50,    -- وزن متوازن لاتجاه حركة الماوس دون تقطيع
 
 	-- إعدادات نقطة الإصابة وتفادي ضياع الطلقات
 	HeadHeightRatio = 0.21,            -- منتصف الرأس أو فوقه بقليل نسبةً لارتفاع الرأس لتفادي الرقبة
@@ -41,6 +42,7 @@ local shootPressedTime = nil
 local shootStopTime = nil
 local lockedTarget = nil
 local lockedCharacter = nil
+local smoothedHandAlpha = 0
 
 local fovCircle = nil
 local fovStroke = nil
@@ -85,6 +87,7 @@ local function stopAssist()
 	shootStopTime = nil
 	lockedTarget = nil
 	lockedCharacter = nil
+	smoothedHandAlpha = 0
 	updateVisualState(false)
 end
 
@@ -171,6 +174,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 				isActive = true
 				shootPressedTime = nil
 				shootStopTime = nil
+				smoothedHandAlpha = 0
 				activationTime = os.clock()
 				updateVisualState(true)
 			end
@@ -195,7 +199,6 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		return
 	end
 
-	-- إذا تم تفعيل الماكرو ولم يتم الإطلاق ضمن المهلة المحددة، يتوقف السحب حتى لا يسحب بشكل غريب
 	if Settings.RequireShootToPull and not shootPressedTime and elapsed >= Settings.NoShootGraceWindow then
 		stopAssist()
 		return
@@ -206,6 +209,7 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		return
 	end
 
+	-- البقاء على الهدف المقفول نفسه لتجنب الشطح عند وجود شخصين جنب بعض
 	local humanoid = lockedCharacter and lockedCharacter:FindFirstChildOfClass("Humanoid")
 	if not lockedTarget or not lockedTarget.Parent or not humanoid or humanoid.Health <= 0 or not isVisible(lockedTarget, lockedCharacter) then
 		stopAssist()
@@ -223,7 +227,6 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	local toTarget2D = target2D - mousePos
 	local distFromMouse = toTarget2D.Magnitude
 
-	-- منطقة توقف دقيقة في منتصف الرأس
 	local worldDist = (aimPos - Camera.CFrame.Position).Magnitude
 	local dynamicDeadzone = math.clamp(85 / math.max(worldDist, 1), 0.6, 2.2)
 
@@ -235,24 +238,23 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	local mouseDelta = UserInputService:GetMouseDelta()
 	local moveSpeed = mouseDelta.Magnitude
 
-	-- حساب توافق اتجاه حركة اليد مع اتجاه الهدف لتقليل السحب غير المنطقي
-	local directionalAlignment = 0
+	local rawHandAlpha = 0
 	if moveSpeed >= Settings.MinMouseMove and distFromMouse > 0.001 then
 		local moveDir = mouseDelta / moveSpeed
 		local targetDir = toTarget2D / distFromMouse
-		directionalAlignment = math.clamp(moveDir:Dot(targetDir), 0, 1)
+		local directionalAlignment = math.clamp(moveDir:Dot(targetDir), 0, 1)
+		local dirFactor = (1 - Settings.DirectionalAssistWeight) + (directionalAlignment * Settings.DirectionalAssistWeight)
+		rawHandAlpha = ((moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 10)) * dirFactor
 	end
 
-	local handAlpha = 0
-	if moveSpeed >= Settings.MinMouseMove then
-		local dirFactor = (1 - Settings.DirectionalAssistWeight) + (directionalAlignment * Settings.DirectionalAssistWeight)
-		handAlpha = ((moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 8)) * dirFactor
-	end
+	-- تنعيم قيمة المساعدة اليدوية لتفادي التذبذب عند الإيم البطيء
+	local smoothStep = math.clamp(Settings.HandSmoothness * 60 * dt, 0, 1)
+	smoothedHandAlpha = smoothedHandAlpha + (rawHandAlpha - smoothedHandAlpha) * smoothStep
 
 	local proximityFactor = math.clamp(1 - (distFromMouse / Settings.FOVRadius), 0, 1)
 	local magnetAlpha = (proximityFactor ^ 1.35) * Settings.CloseRangeMagnet
 
-	-- منطقة راحة قرب الرأس: تخفف الشد القسري نحو المركز إذا كنت قريباً أصلاً
+	-- منطقة راحة قرب الرأس لتقليل الشد القسري
 	local comfortScale = 1
 	if distFromMouse <= Settings.ComfortRadius then
 		local t = math.clamp(distFromMouse / math.max(Settings.ComfortRadius, 1), 0, 1)
@@ -260,10 +262,10 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	end
 
 	-- تدرج ناعم في بداية التفعيل
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.35, 1)
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.25, 1)
 
 	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local totalAlpha = math.clamp((baseAlpha + handAlpha + magnetAlpha * comfortScale) * ramp, 0, 0.78)
+	local totalAlpha = math.clamp((baseAlpha + smoothedHandAlpha + magnetAlpha * comfortScale) * ramp, 0, 0.52)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
