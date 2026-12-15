@@ -5,28 +5,32 @@ local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
+-- مرجع إعدادات اللاعب (للتوضيح والموازنة مع استجابة اليد)
+-- DPI: 250 | Roblox Sensitivity: 1.67 | Sens Multiplier: 0.17
 local Settings = {
 	ToggleKey = Enum.KeyCode.K,        -- زر التشغيل
-	MaxDuration = 0.50,                -- أقصى مدة تشغيل
-	RequireShootToPull = true,         -- منع السحب الغريب إذا تم تفعيل الماكرو ولم يحدث إطلاق
-	NoShootGraceWindow = 0.14,         -- مهلة قصيرة جداً (بالثانية) لانتظار ضغطة الإطلاق بعد الضغط على K
+	MaxDuration = 0.48,                -- أقصى مدة تشغيل
+	RequireShootToPull = true,         -- منع السحب إذا تم تفعيل الماكرو ولم يحدث إطلاق
+	NoShootGraceWindow = 0.12,         -- مهلة قصيرة جداً لانتظار الإطلاق بعد K
 	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
-	ShootReleaseDelay = 0.05,          -- مهلة خروج الطلقة قبل الإطفاء
+	ShootReleaseDelay = 0.04,          -- مهلة خروج الطلقة قبل الإطفاء
 
-	-- إعدادات الدقة والنعومة (لوك أهدأ، بدون تذبذب، مع دعم طبيعي لحركة اليد)
-	BaseAssist = 0.14,                 -- سحب أساسي أهدأ لتقليل قوة اللوك المباشرة
-	AssistStrength = 0.68,             -- استجابة متزنة لحركة اليد نحو الهدف
-	CloseRangeMagnet = 0.07,           -- جذب خفيف جداً قرب الهدف لتفادي الشد القسري
-	RampUpTime = 0.09,                 -- تدرج بداية أنعم لتفادي أي قفزة أو حركة تهديد
-	MinMouseMove = 0.12,               -- عتبة حركة الماوس لتقليل الضوضاء عند البطء الشديد
-	HandSmoothness = 0.28,             -- تنعيم حركة المساعدة اليدوية لمنع التذبذب عند الإيم البطيء
-	ComfortRadius = 18,                -- منطقة راحة أوسع قليلاً قرب الرأس
-	ComfortFactor = 0.22,              -- تخفيف الشد داخل منطقة الراحة بشكل أوضح
-	DirectionalAssistWeight = 0.50,    -- وزن متوازن لاتجاه حركة الماوس دون تقطيع
+	-- إعدادات الدقة والنعومة (معايرة لحساسية منخفضة + حركة عشوائية + قرب الهدف)
+	BaseAssist = 0.11,                 -- سحب أساسي هادئ جداً
+	AssistStrength = 0.75,             -- استجابة متوازنة مع حركة اليد على حساسية 250 / 1.67 / 0.17
+	CloseRangeMagnet = 0.04,           -- جذب خفيف جداً لتقليل الأثر عند القرب والحركة العشوائية
+	NearDistanceThreshold = 28,        -- مسافة القرب (بالستود) التي يبدأ عندها تهدئة السحب أكثر
+	NearDistanceScale = 0.45,          -- نسبة تقليل السحب عند القرب لتفادي أثر الحركة العشوائية
+	RampUpTime = 0.09,                 -- تدرج بداية ناعم
+	MinMouseMove = 0.04,               -- حساسية مناسبة للحركات الدقيقة على حساسية منخفضة
+	HandSmoothness = 0.34,             -- تنعيم إضافي لتقليل التذبذب مع الحركة العشوائية
+	ComfortRadius = 20,                -- منطقة راحة قرب الرأس
+	ComfortFactor = 0.18,              -- تخفيف قوي للشد القسري داخل منطقة الراحة
+	DirectionalAssistWeight = 0.60,    -- تركيز أكبر على اتجاه حركة يدك الفعلية
 
 	-- إعدادات نقطة الإصابة وتفادي ضياع الطلقات
-	HeadHeightRatio = 0.21,            -- منتصف الرأس أو فوقه بقليل نسبةً لارتفاع الرأس لتفادي الرقبة
-	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast) حتى لا يسبق الرأس في الفراغ
+	HeadHeightRatio = 0.21,            -- منتصف الرأس أو فوقه بقليل نسبةً لارتفاع الرأس
+	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast)
 
 	-- إعدادات البحث والتوافق مع FOV 84 وحركة الماوس
 	FOVRadius = 110,                   -- نصف قطر دائرة الالتقاط حول الماوس بالبكسل
@@ -209,7 +213,6 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		return
 	end
 
-	-- البقاء على الهدف المقفول نفسه لتجنب الشطح عند وجود شخصين جنب بعض
 	local humanoid = lockedCharacter and lockedCharacter:FindFirstChildOfClass("Humanoid")
 	if not lockedTarget or not lockedTarget.Parent or not humanoid or humanoid.Health <= 0 or not isVisible(lockedTarget, lockedCharacter) then
 		stopAssist()
@@ -247,25 +250,31 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		rawHandAlpha = ((moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 10)) * dirFactor
 	end
 
-	-- تنعيم قيمة المساعدة اليدوية لتفادي التذبذب عند الإيم البطيء
 	local smoothStep = math.clamp(Settings.HandSmoothness * 60 * dt, 0, 1)
 	smoothedHandAlpha = smoothedHandAlpha + (rawHandAlpha - smoothedHandAlpha) * smoothStep
 
 	local proximityFactor = math.clamp(1 - (distFromMouse / Settings.FOVRadius), 0, 1)
 	local magnetAlpha = (proximityFactor ^ 1.35) * Settings.CloseRangeMagnet
 
-	-- منطقة راحة قرب الرأس لتقليل الشد القسري
+	-- منطقة راحة قرب الرأس لتخفيف الشد القسري
 	local comfortScale = 1
 	if distFromMouse <= Settings.ComfortRadius then
 		local t = math.clamp(distFromMouse / math.max(Settings.ComfortRadius, 1), 0, 1)
 		comfortScale = Settings.ComfortFactor + (1 - Settings.ComfortFactor) * t
 	end
 
-	-- تدرج ناعم في بداية التفعيل
+	-- تهدئة إضافية عندما تكون قريباً من الخصم لتقليل أثر الحركة العشوائية
+	local nearScale = 1
+	if worldDist < Settings.NearDistanceThreshold then
+		local distRatio = math.clamp(worldDist / math.max(Settings.NearDistanceThreshold, 1), 0, 1)
+		nearScale = Settings.NearDistanceScale + (1 - Settings.NearDistanceScale) * distRatio
+	end
+
 	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.25, 1)
 
-	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local totalAlpha = math.clamp((baseAlpha + smoothedHandAlpha + magnetAlpha * comfortScale) * ramp, 0, 0.52)
+	local combinedScale = comfortScale * nearScale
+	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * combinedScale
+	local totalAlpha = math.clamp((baseAlpha + smoothedHandAlpha + magnetAlpha * combinedScale) * ramp, 0, 0.45)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
