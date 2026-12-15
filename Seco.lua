@@ -23,7 +23,7 @@ local Settings = {
 	NearDistanceScale = 0.45,          -- نسبة تقليل السحب عند القرب لتفادي أثر الحركة العشوائية
 	RampUpTime = 0.09,                 -- تدرج بداية ناعم
 	MinMouseMove = 0.04,               -- حساسية مناسبة للحركات الدقيقة على حساسية منخفضة
-	HandSmoothness = 0.34,             -- تنعيم إضافي لتقليل التذبذب مع الحركة العشوائية
+	HandSmoothness = 0.42,             -- تنعيم أعلى لتقليل الارتعاش في الطلقات السريعة
 	ComfortRadius = 20,                -- منطقة راحة قرب الرأس
 	ComfortFactor = 0.18,              -- تخفيف قوي للشد القسري داخل منطقة الراحة
 	DirectionalAssistWeight = 0.60,    -- تركيز أكبر على اتجاه حركة يدك الفعلية
@@ -231,7 +231,7 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	local distFromMouse = toTarget2D.Magnitude
 
 	local worldDist = (aimPos - Camera.CFrame.Position).Magnitude
-	local dynamicDeadzone = math.clamp(85 / math.max(worldDist, 1), 0.6, 2.2)
+	local dynamicDeadzone = math.clamp(95 / math.max(worldDist, 1), 1.0, 2.6)
 
 	if distFromMouse <= dynamicDeadzone then
 		stopAssist()
