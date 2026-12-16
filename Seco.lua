@@ -6,34 +6,36 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
 -- DPI: 250 | Roblox Sensitivity: 1.67 | Sens Multiplier: 0.17
+-- ملاحظة: زر P وتوقيتاته الزمنية محفوظة تماماً خارج السكربت دون أي تعديل.
 local Settings = {
 	ToggleKey = Enum.KeyCode.K,        -- زر التشغيل
-	MaxDuration = 0.48,                -- أقصى مدة تشغيل
+	MaxDuration = 0.24,                -- مدة أقصر تناسب تسلسل الماكرو السريع وتمنع استمرار الشبكة طويلاً
+	RetriggerCooldown = 0.14,          -- منع تداخل ضغطات K المتقاربة داخل نفس دورة الماكرو
 	RequireShootToPull = true,         -- منع السحب إذا تم تفعيل الماكرو ولم يحدث إطلاق
-	NoShootGraceWindow = 0.12,         -- مهلة قصيرة لانتظار الإطلاق بعد K
+	NoShootGraceWindow = 0.08,         -- مهلة قصيرة لانتظار Left Button بعد K
 	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
-	ShootReleaseDelay = 0.065,         -- مهلة كافية لخروج الطلقة قبل الإطفاء
+	ShootReleaseDelay = 0.035,         -- مهلة قصيرة تناسب سرعة Left Button في الماكرو
 
-	-- لوك خفيف + كبح طفرات قوة حركة اليد دون التأثير على الشكل الطبيعي
-	BaseAssist = 0.12,                 -- سحب تلقائي خفيف يحافظ على اللوك الخفيف
-	AssistStrength = 1.12,             -- مواكبة سلسة لحركة اليد
+	-- لوك خفيف + شكل طبيعي + تقليل ضياع الطلقات مع الماكرو الجديد
+	BaseAssist = 0.125,                -- سحب تلقائي خفيف يحافظ على اللوك الخفيف والشكل الطبيعي
+	AssistStrength = 1.08,             -- مواكبة سلسة لحركة اليد
 	CloseRangeMagnet = 0.035,          -- تثبيت خفيف جداً قرب الهدف
-	RampUpTime = 0.025,                -- استجابة سريعة للحاق بالخصم
+	RampUpTime = 0.02,                 -- استجابة سريعة للحاق بالهدف قبل خروج الطلقة
 	MinMouseMove = 0.03,               -- يلتقط الحركات الدقيقة على حساسية منخفضة
-	MaxHandMove = 14.0,                -- كبح قوة حركة اليد المفاجئة حتى لا يطير الإيم عن الهدف
-	HandSmoothness = 0.56,             -- تنعيم يمتص حركة اليد القوية ويحافظ على الشكل الطبيعي
-	BaseComfortRadius = 10,            -- منطقة راحة مضبوطة
-	MaxCloseComfortRadius = 16,        -- منطقة راحة متوازنة في القريب
-	ComfortFactor = 0.54,              -- يحافظ على الدقة داخل منطقة الرأس
-	DirectionalAssistWeight = 0.36,    -- مرونة عند تغيير الخصم لاتجاهه
+	MaxHandMove = 11.5,                -- كبح طفرات حركة اليد القوية حتى لا يطير الإيم عن الهدف
+	HandSmoothness = 0.58,             -- تنعيم متوازن يبقي الحركة طبيعية ويقلل ضياع الطلقات
+	BaseComfortRadius = 9,             -- منطقة راحة مضبوطة حتى لا تضطر لتوجيه الإيم يدوياً بقوة
+	MaxCloseComfortRadius = 15,        -- منطقة راحة متوازنة في القريب
+	ComfortFactor = 0.58,              -- يحافظ على مكان الطلقة داخل منطقة الرأس
+	DirectionalAssistWeight = 0.34,    -- مرونة جيدة مع حركة اليد والماكرو السريع
 
 	-- نقطة الإصابة
 	HeadHeightRatio = 0.25,            -- منتصف الرأس أو فوقه بقليل لتفادي الرقبة والتورسو
 	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast)
 
 	-- البحث والتوافق مع FOV 84 وحركة الماوس
-	FOVRadius = 115,
-	MaxDistance = 552,
+	FOVRadius = 130,
+	MaxDistance = 600,
 	TargetPart = "Head",
 	TeamCheck = false,
 	ShowFOVCircle = false
@@ -41,6 +43,7 @@ local Settings = {
 
 local isActive = false
 local activationTime = 0
+local lastTriggerEndTime = 0
 local shootPressedTime = nil
 local shootStopTime = nil
 local lockedTarget = nil
@@ -85,6 +88,9 @@ local function updateVisualState(locked)
 end
 
 local function stopAssist()
+	if isActive then
+		lastTriggerEndTime = os.clock()
+	end
 	isActive = false
 	shootPressedTime = nil
 	shootStopTime = nil
@@ -167,9 +173,15 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 
 	if input.KeyCode == Settings.ToggleKey then
+		local now = os.clock()
 		if isActive then
-			stopAssist()
+			if (now - activationTime) >= Settings.RetriggerCooldown then
+				stopAssist()
+			end
 		else
+			if (now - lastTriggerEndTime) < Settings.RetriggerCooldown then
+				return
+			end
 			local target, char = getClosestPlayerToMouse()
 			if target then
 				lockedTarget = target
@@ -178,7 +190,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 				shootPressedTime = nil
 				shootStopTime = nil
 				smoothedHandAlpha = 0
-				activationTime = os.clock()
+				activationTime = now
 				updateVisualState(true)
 			end
 		end
