@@ -9,25 +9,25 @@ local Camera = workspace.CurrentCamera
 -- ملاحظة: زر P وتوقيتاته الزمنية محفوظة تماماً خارج السكربت دون أي تعديل.
 local Settings = {
 	ToggleKey = Enum.KeyCode.K,        -- زر التشغيل
-	MaxDuration = 0.22,                -- مدة قصيرة ومضبوطة تغطي تسلسل الطلقات السريع في الماكرو
-	RetriggerCooldown = 0.05,          -- مهلة قصيرة تسمح بتجاوب K الثانية في الماكرو دون تعارض
-	RequireShootToPull = true,         -- منع السحب إذا تم تفعيل الماكرو ولم يحدث إطلاق
-	NoShootGraceWindow = 0.08,         -- مهلة قصيرة لانتظار Left Button بعد K
-	StopOnShoot = false,               -- عدم الإطفاء بعد أول Left Button لأن الماكرو يكرر الإطلاق بسرعة
-	ShootReleaseDelay = 0.04,          -- يُستخدم فقط إذا تم تفعيل StopOnShoot
+	MaxDuration = 0.16,                -- مدة منطقية ومختصرة تناسب نبضات الماكرو ولا تطيل الشبكة
+	RetriggerCooldown = 0.08,          -- يمنع التداخل العشوائي السريع بين ضغطات K المتقاربة
+	RequireShootToPull = true,         -- لا يشبك إلا إذا حدث إطلاق فعلي بعد التفعيل
+	NoShootGraceWindow = 0.06,         -- مهلة قصيرة جداً لانتظار الإطلاق بعد K
+	StopOnShoot = false,               -- إبقاء التتبع طوال المدة القصيرة لتغطية الطلقات المتقاربة
+	ShootReleaseDelay = 0.035,         -- يُستخدم فقط إذا تم تفعيل StopOnShoot
 
-	-- لوك خفيف + ثبات أفضل للطلقات المتكررة في الماكرو
-	BaseAssist = 0.15,                 -- سحب أساسي متوازن يمنع ضياع الطلقات
-	AssistStrength = 1.18,             -- مواكبة سلسة لحركة اليد
-	CloseRangeMagnet = 0.04,           -- تثبيت خفيف قرب الهدف
-	RampUpTime = 0.015,                -- استجابة سريعة جداً للحاق بالهدف قبل خروج الطلقة
+	-- حركة طبيعية منسجمة مع باقي الشاشة + تقليل ضياع الطلقات
+	BaseAssist = 0.105,                -- سحب أساسي خفيف حتى لا يبدو منفصلاً عن حركة الشاشة
+	AssistStrength = 1.05,             -- استجابة متوازنة مع حركة الماوس
+	CloseRangeMagnet = 0.03,           -- تثبيت خفيف جداً بدون شد غريب
+	RampUpTime = 0.03,                 -- تدرج ناعم يجعل بداية الحركة منسجمة مع الشاشة
 	MinMouseMove = 0.03,               -- يلتقط الحركات الدقيقة على حساسية منخفضة
-	MaxHandMove = 12.5,                -- كبح طفرات حركة اليد القوية دون إضعاف التتبع
-	HandSmoothness = 0.58,             -- تنعيم متوازن يحافظ على الشكل الطبيعي
-	BaseComfortRadius = 10,            -- منطقة راحة مضبوطة
-	MaxCloseComfortRadius = 16,        -- منطقة راحة متوازنة في القريب
-	ComfortFactor = 0.62,              -- يحافظ على ثبات المؤشر على الرأس أثناء التسلسل السريع
-	DirectionalAssistWeight = 0.30,    -- مرونة عالية مع تغير حركة اليد والماكرو
+	MaxHandMove = 12.0,                -- كبح طفرات حركة اليد القوية دون إفساد السلاسة
+	HandSmoothness = 0.50,             -- تنعيم متوازن يطابق إحساس حركة الشاشة الطبيعي
+	BaseComfortRadius = 11,            -- منطقة راحة متوازنة حول نقطة التصويب
+	MaxCloseComfortRadius = 17,        -- منطقة راحة في القريب
+	ComfortFactor = 0.65,              -- يحافظ على دقة الإصابة لتقليل ضياع الطلقات
+	DirectionalAssistWeight = 0.45,    -- يربط المساعدة باتجاه حركة يدك لتبدو طبيعية مع الشاشة
 
 	-- نقطة الإصابة
 	HeadHeightRatio = 0.25,            -- منتصف الرأس أو فوقه بقليل لتفادي الرقبة والتورسو
@@ -275,11 +275,11 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		comfortScale = Settings.ComfortFactor + (1 - Settings.ComfortFactor) * t
 	end
 
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.65, 1)
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.45, 1)
 
 	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.82)
-	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.70)
+	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.75)
+	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.62)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
