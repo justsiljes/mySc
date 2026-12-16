@@ -14,17 +14,17 @@ local Settings = {
 	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
 	ShootReleaseDelay = 0.065,         -- مهلة كافية لخروج الطلقة قبل الإطفاء
 
-	-- إعدادات اللحاق السريع مع لوك أخف وأهدأ
-	BaseAssist = 0.125,                -- سحب أساسي أخف لتقليل قوة اللوك
-	AssistStrength = 1.05,             -- مواكبة سلسة لحركة يدك عند تغير مكان الخصم
-	CloseRangeMagnet = 0.035,          -- تثبيت خفيف جداً لتقليل إحساس اللوك
-	RampUpTime = 0.04,                 -- بداية سريعة ومضبوطة في أول اللحظة
+	-- لوك خفيف مع استجابة فورية تمنع تأخر الطلقة للمكان السابق
+	BaseAssist = 0.12,                 -- سحب تلقائي خفيف حتى لا يكون اللوك ثقيلاً
+	AssistStrength = 1.18,             -- مواكبة سريعة لحركة يدك مع مكان الخصم الحالي
+	CloseRangeMagnet = 0.035,          -- تثبيت خفيف جداً قرب الهدف
+	RampUpTime = 0.025,                -- استجابة شبه فورية في بداية اللقطة لمنع التأخر
 	MinMouseMove = 0.03,               -- يلتقط حركات اليد الدقيقة على حساسية منخفضة
-	HandSmoothness = 0.52,             -- تنعيم متوازن يلحق بالاتجاه الجديد بدون ارتعاش
-	BaseComfortRadius = 11,            -- منطقة راحة مضبوطة
-	MaxCloseComfortRadius = 17,        -- منطقة راحة متوازنة في القريب
-	ComfortFactor = 0.50,              -- توازن جيد داخل منطقة الرأس
-	DirectionalAssistWeight = 0.48,    -- وزن أهدأ لتخفيف اللوك مع الحفاظ على اللحاق بالهدف
+	HandSmoothness = 0.62,             -- تنعيم سريع يلحق بمكان الخصم الحالي بدون تأخر
+	BaseComfortRadius = 10,            -- منطقة راحة مضبوطة
+	MaxCloseComfortRadius = 16,        -- منطقة راحة متوازنة في القريب
+	ComfortFactor = 0.54,              -- يحافظ على اللحاق بالرأس أثناء الحركة
+	DirectionalAssistWeight = 0.36,    -- مرونة عند تغيير الخصم لاتجاهه فجأة
 
 	-- نقطة الإصابة
 	HeadHeightRatio = 0.25,            -- منتصف الرأس أو فوقه بقليل لتفادي الرقبة والتورسو
@@ -261,11 +261,11 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		comfortScale = Settings.ComfortFactor + (1 - Settings.ComfortFactor) * t
 	end
 
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.45, 1)
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.55, 1)
 
 	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.70)
-	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.58)
+	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.78)
+	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.68)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
