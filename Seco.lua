@@ -9,25 +9,25 @@ local Camera = workspace.CurrentCamera
 -- ملاحظة: زر P وتوقيتاته الزمنية محفوظة تماماً خارج السكربت دون أي تعديل.
 local Settings = {
 	ToggleKey = Enum.KeyCode.K,        -- زر التشغيل
-	MaxDuration = 0.16,                -- مدة منطقية ومختصرة تناسب نبضات الماكرو ولا تطيل الشبكة
-	RetriggerCooldown = 0.08,          -- يمنع التداخل العشوائي السريع بين ضغطات K المتقاربة
-	RequireShootToPull = true,         -- لا يشبك إلا إذا حدث إطلاق فعلي بعد التفعيل
-	NoShootGraceWindow = 0.06,         -- مهلة قصيرة جداً لانتظار الإطلاق بعد K
-	StopOnShoot = false,               -- إبقاء التتبع طوال المدة القصيرة لتغطية الطلقات المتقاربة
+	MaxDuration = 0.15,                -- مدة مختصرة متوافقة مع نبضات الماكرو
+	RetriggerCooldown = 0.08,          -- يمنع تداخل ضغطات K المتقاربة
+	RequireShootToPull = true,         -- لا يعمل السحب إلا مع الإطلاق
+	NoShootGraceWindow = 0.06,         -- مهلة قصيرة جداً بعد K
+	StopOnShoot = false,               -- تغطية التسلسل السريع للإطلاق
 	ShootReleaseDelay = 0.035,         -- يُستخدم فقط إذا تم تفعيل StopOnShoot
 
-	-- حركة طبيعية منسجمة مع باقي الشاشة + تقليل ضياع الطلقات
-	BaseAssist = 0.105,                -- سحب أساسي خفيف حتى لا يبدو منفصلاً عن حركة الشاشة
-	AssistStrength = 1.05,             -- استجابة متوازنة مع حركة الماوس
-	CloseRangeMagnet = 0.03,           -- تثبيت خفيف جداً بدون شد غريب
-	RampUpTime = 0.03,                 -- تدرج ناعم يجعل بداية الحركة منسجمة مع الشاشة
+	-- مواءمة الحركة مع الشاشة الطبيعية في الفايتات القريبة وتقليل ضياع الطلقات
+	BaseAssist = 0.08,                 -- سحب تلقائي خفيف جداً لعدم فصل الكاميرا عن حركة الشاشة
+	AssistStrength = 1.0,              -- استجابة متوازنة مع حركة الماوس
+	CloseRangeMagnet = 0.015,          -- جذب شبه معدوم لمنع السحب غير المنطقي في القريب
+	RampUpTime = 0.03,                 -- بداية ناعمة ومنسجمة
 	MinMouseMove = 0.03,               -- يلتقط الحركات الدقيقة على حساسية منخفضة
-	MaxHandMove = 12.0,                -- كبح طفرات حركة اليد القوية دون إفساد السلاسة
-	HandSmoothness = 0.50,             -- تنعيم متوازن يطابق إحساس حركة الشاشة الطبيعي
-	BaseComfortRadius = 11,            -- منطقة راحة متوازنة حول نقطة التصويب
-	MaxCloseComfortRadius = 17,        -- منطقة راحة في القريب
-	ComfortFactor = 0.65,              -- يحافظ على دقة الإصابة لتقليل ضياع الطلقات
-	DirectionalAssistWeight = 0.45,    -- يربط المساعدة باتجاه حركة يدك لتبدو طبيعية مع الشاشة
+	MaxHandMove = 11.5,                -- كبح طفرات حركة اليد القوية
+	HandSmoothness = 0.48,             -- تنعيم يحافظ على إحساس الماوس الطبيعي
+	BaseComfortRadius = 12,            -- منطقة راحة أساسية
+	MaxCloseComfortRadius = 24,        -- منطقة راحة أوسع في القريب لتخفيف الشد القسري
+	ComfortFactor = 0.45,              -- تهدئة السحب قرب الرأس ليبدو طبيعياً ومنسجماً
+	DirectionalAssistWeight = 0.62,    -- اعتماد أعلى على اتجاه حركة يدك لمطابقة الشاشة
 
 	-- نقطة الإصابة
 	HeadHeightRatio = 0.25,            -- منتصف الرأس أو فوقه بقليل لتفادي الرقبة والتورسو
@@ -259,7 +259,8 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		local directionalAlignment = math.clamp(moveDir:Dot(targetDir), 0, 1)
 		local dirFactor = (1 - Settings.DirectionalAssistWeight) + (directionalAlignment * Settings.DirectionalAssistWeight)
 		local cappedMoveSpeed = math.min(moveSpeed, Settings.MaxHandMove)
-		rawHandAlpha = ((cappedMoveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 10)) * dirFactor
+		local closeDivisor = (worldDist < 22) and 18 or 10
+		rawHandAlpha = ((cappedMoveSpeed * Settings.AssistStrength) / math.max(distFromMouse, closeDivisor)) * dirFactor
 	end
 
 	local smoothStep = math.clamp(Settings.HandSmoothness * 60 * dt, 0, 1)
@@ -268,7 +269,7 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	local proximityFactor = math.clamp(1 - (distFromMouse / Settings.FOVRadius), 0, 1)
 	local magnetAlpha = (proximityFactor ^ 1.5) * Settings.CloseRangeMagnet
 
-	local dynamicComfortRadius = math.clamp(240 / math.max(worldDist, 1), Settings.BaseComfortRadius, Settings.MaxCloseComfortRadius)
+	local dynamicComfortRadius = math.clamp(280 / math.max(worldDist, 1), Settings.BaseComfortRadius, Settings.MaxCloseComfortRadius)
 	local comfortScale = 1
 	if distFromMouse <= dynamicComfortRadius then
 		local t = math.clamp(distFromMouse / math.max(dynamicComfortRadius, 1), 0, 1)
@@ -278,8 +279,9 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.45, 1)
 
 	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.75)
-	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.62)
+	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.72)
+	local closeCap = (worldDist < 22) and 0.52 or 0.62
+	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, closeCap)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
