@@ -12,27 +12,27 @@ local Settings = {
 	RequireShootToPull = true,         -- منع السحب إذا تم تفعيل الماكرو ولم يحدث إطلاق
 	NoShootGraceWindow = 0.12,         -- مهلة قصيرة لانتظار الإطلاق بعد K
 	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
-	ShootReleaseDelay = 0.065,         -- مهلة كافية لخروج الطلقة قبل الإطفاء لتقليل ضياعها
+	ShootReleaseDelay = 0.065,         -- مهلة كافية لخروج الطلقة قبل الإطفاء
 
-	-- إعدادات توازن الثبات وتقليل ضياع الطلقات دون جر عنيف
-	BaseAssist = 0.135,                -- ثبات أساسي متوازن وقت الإطلاق
-	AssistStrength = 0.95,             -- استجابة قوية وناعمة لحركة اليد
-	CloseRangeMagnet = 0.055,          -- تثبيت خفيف يمنع انزلاق الطلقة عن الرأس
-	RampUpTime = 0.05,                 -- استجابة سريعة ومضبوطة في بداية اللقطة
+	-- إعدادات اللحاق السريع بمكان الخصم الحالي وتقليل تأخر الطلقة
+	BaseAssist = 0.165,                -- استجابة أسرع للحاق بمكان الخصم الحالي
+	AssistStrength = 1.10,             -- مواكبة أقوى لحركة يدك عند تغير مكان الخصم
+	CloseRangeMagnet = 0.06,           -- تثبيت خفيف قرب الهدف
+	RampUpTime = 0.035,                -- بداية أسرع لتقليل التأخر في أول اللحظة
 	MinMouseMove = 0.03,               -- يلتقط حركات اليد الدقيقة على حساسية منخفضة
-	HandSmoothness = 0.44,             -- تنعيم يحافظ على السموذنس ويمنع الارتعاش
-	BaseComfortRadius = 11,            -- منطقة راحة مضبوطة حتى لا تضيع الطلقات قرب الرأس
-	MaxCloseComfortRadius = 18,        -- منطقة راحة متوازنة في القريب
-	ComfortFactor = 0.50,              -- إبقاء مساعدة جيدة داخل منطقة الرأس لمنع ضياع الطلقات
-	DirectionalAssistWeight = 0.42,    -- عدم إضعاف المساعدة بشدة عند انحراف بسيط لليد
+	HandSmoothness = 0.54,             -- تقليل تأخر التنعيم حتى يلحق بالاتجاه الجديد بسرعة
+	BaseComfortRadius = 10,            -- منطقة راحة مضبوطة حتى لا يتأخر المؤشر عن الرأس
+	MaxCloseComfortRadius = 16,        -- منطقة راحة متوازنة في القريب
+	ComfortFactor = 0.55,              -- إبقاء استجابة جيدة داخل منطقة الرأس
+	DirectionalAssistWeight = 0.38,    -- عدم إضعاف المساعدة عند تغيير الاتجاه السريع
 
 	-- نقطة الإصابة
 	HeadHeightRatio = 0.25,            -- منتصف الرأس أو فوقه بقليل لتفادي الرقبة والتورسو
 	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast)
 
 	-- البحث والتوافق مع FOV 84 وحركة الماوس
-	FOVRadius = 130,
-	MaxDistance = 600,
+	FOVRadius = 125,
+	MaxDistance = 552,
 	TargetPart = "Head",
 	TeamCheck = false,
 	ShowFOVCircle = false
@@ -254,18 +254,18 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 	local proximityFactor = math.clamp(1 - (distFromMouse / Settings.FOVRadius), 0, 1)
 	local magnetAlpha = (proximityFactor ^ 1.5) * Settings.CloseRangeMagnet
 
-	local dynamicComfortRadius = math.clamp(260 / math.max(worldDist, 1), Settings.BaseComfortRadius, Settings.MaxCloseComfortRadius)
+	local dynamicComfortRadius = math.clamp(240 / math.max(worldDist, 1), Settings.BaseComfortRadius, Settings.MaxCloseComfortRadius)
 	local comfortScale = 1
 	if distFromMouse <= dynamicComfortRadius then
 		local t = math.clamp(distFromMouse / math.max(dynamicComfortRadius, 1), 0, 1)
 		comfortScale = Settings.ComfortFactor + (1 - Settings.ComfortFactor) * t
 	end
 
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.4, 1)
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.5, 1)
 
 	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.70)
-	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.62)
+	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.75)
+	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.72)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
