@@ -14,24 +14,24 @@ local Settings = {
 	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
 	ShootReleaseDelay = 0.065,         -- مهلة كافية لخروج الطلقة قبل الإطفاء
 
-	-- إعدادات اللحاق السريع بمكان الخصم الحالي وتقليل تأخر الطلقة
-	BaseAssist = 0.165,                -- استجابة أسرع للحاق بمكان الخصم الحالي
-	AssistStrength = 1.10,             -- مواكبة أقوى لحركة يدك عند تغير مكان الخصم
-	CloseRangeMagnet = 0.06,           -- تثبيت خفيف قرب الهدف
-	RampUpTime = 0.035,                -- بداية أسرع لتقليل التأخر في أول اللحظة
+	-- إعدادات اللحاق السريع مع لوك أخف وأهدأ
+	BaseAssist = 0.125,                -- سحب أساسي أخف لتقليل قوة اللوك
+	AssistStrength = 1.05,             -- مواكبة سلسة لحركة يدك عند تغير مكان الخصم
+	CloseRangeMagnet = 0.035,          -- تثبيت خفيف جداً لتقليل إحساس اللوك
+	RampUpTime = 0.04,                 -- بداية سريعة ومضبوطة في أول اللحظة
 	MinMouseMove = 0.03,               -- يلتقط حركات اليد الدقيقة على حساسية منخفضة
-	HandSmoothness = 0.54,             -- تقليل تأخر التنعيم حتى يلحق بالاتجاه الجديد بسرعة
-	BaseComfortRadius = 10,            -- منطقة راحة مضبوطة حتى لا يتأخر المؤشر عن الرأس
-	MaxCloseComfortRadius = 16,        -- منطقة راحة متوازنة في القريب
-	ComfortFactor = 0.55,              -- إبقاء استجابة جيدة داخل منطقة الرأس
-	DirectionalAssistWeight = 0.38,    -- عدم إضعاف المساعدة عند تغيير الاتجاه السريع
+	HandSmoothness = 0.52,             -- تنعيم متوازن يلحق بالاتجاه الجديد بدون ارتعاش
+	BaseComfortRadius = 11,            -- منطقة راحة مضبوطة
+	MaxCloseComfortRadius = 17,        -- منطقة راحة متوازنة في القريب
+	ComfortFactor = 0.50,              -- توازن جيد داخل منطقة الرأس
+	DirectionalAssistWeight = 0.48,    -- وزن أهدأ لتخفيف اللوك مع الحفاظ على اللحاق بالهدف
 
 	-- نقطة الإصابة
 	HeadHeightRatio = 0.25,            -- منتصف الرأس أو فوقه بقليل لتفادي الرقبة والتورسو
 	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast)
 
 	-- البحث والتوافق مع FOV 84 وحركة الماوس
-	FOVRadius = 125,
+	FOVRadius = 115,
 	MaxDistance = 552,
 	TargetPart = "Head",
 	TeamCheck = false,
@@ -261,11 +261,11 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		comfortScale = Settings.ComfortFactor + (1 - Settings.ComfortFactor) * t
 	end
 
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.5, 1)
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.45, 1)
 
 	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.75)
-	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.72)
+	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.70)
+	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.58)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
