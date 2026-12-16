@@ -14,17 +14,18 @@ local Settings = {
 	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
 	ShootReleaseDelay = 0.065,         -- مهلة كافية لخروج الطلقة قبل الإطفاء
 
-	-- لوك خفيف مع استجابة فورية تمنع تأخر الطلقة للمكان السابق
-	BaseAssist = 0.12,                 -- سحب تلقائي خفيف حتى لا يكون اللوك ثقيلاً
-	AssistStrength = 1.18,             -- مواكبة سريعة لحركة يدك مع مكان الخصم الحالي
+	-- لوك خفيف + كبح طفرات قوة حركة اليد دون التأثير على الشكل الطبيعي
+	BaseAssist = 0.12,                 -- سحب تلقائي خفيف يحافظ على اللوك الخفيف
+	AssistStrength = 1.12,             -- مواكبة سلسة لحركة اليد
 	CloseRangeMagnet = 0.035,          -- تثبيت خفيف جداً قرب الهدف
-	RampUpTime = 0.025,                -- استجابة شبه فورية في بداية اللقطة لمنع التأخر
-	MinMouseMove = 0.03,               -- يلتقط حركات اليد الدقيقة على حساسية منخفضة
-	HandSmoothness = 0.62,             -- تنعيم سريع يلحق بمكان الخصم الحالي بدون تأخر
+	RampUpTime = 0.025,                -- استجابة سريعة للحاق بالخصم
+	MinMouseMove = 0.03,               -- يلتقط الحركات الدقيقة على حساسية منخفضة
+	MaxHandMove = 14.0,                -- كبح قوة حركة اليد المفاجئة حتى لا يطير الإيم عن الهدف
+	HandSmoothness = 0.56,             -- تنعيم يمتص حركة اليد القوية ويحافظ على الشكل الطبيعي
 	BaseComfortRadius = 10,            -- منطقة راحة مضبوطة
 	MaxCloseComfortRadius = 16,        -- منطقة راحة متوازنة في القريب
-	ComfortFactor = 0.54,              -- يحافظ على اللحاق بالرأس أثناء الحركة
-	DirectionalAssistWeight = 0.36,    -- مرونة عند تغيير الخصم لاتجاهه فجأة
+	ComfortFactor = 0.54,              -- يحافظ على الدقة داخل منطقة الرأس
+	DirectionalAssistWeight = 0.36,    -- مرونة عند تغيير الخصم لاتجاهه
 
 	-- نقطة الإصابة
 	HeadHeightRatio = 0.25,            -- منتصف الرأس أو فوقه بقليل لتفادي الرقبة والتورسو
@@ -245,7 +246,8 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		local targetDir = toTarget2D / distFromMouse
 		local directionalAlignment = math.clamp(moveDir:Dot(targetDir), 0, 1)
 		local dirFactor = (1 - Settings.DirectionalAssistWeight) + (directionalAlignment * Settings.DirectionalAssistWeight)
-		rawHandAlpha = ((moveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 10)) * dirFactor
+		local cappedMoveSpeed = math.min(moveSpeed, Settings.MaxHandMove)
+		rawHandAlpha = ((cappedMoveSpeed * Settings.AssistStrength) / math.max(distFromMouse, 10)) * dirFactor
 	end
 
 	local smoothStep = math.clamp(Settings.HandSmoothness * 60 * dt, 0, 1)
