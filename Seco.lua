@@ -31,8 +31,8 @@ local Settings = {
 	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast)
 
 	-- البحث والتوافق مع FOV 84 وحركة الماوس
-	FOVRadius = 115,
-	MaxDistance = 552,
+	FOVRadius = 130,
+	MaxDistance = 600,
 	TargetPart = "Head",
 	TeamCheck = false,
 	ShowFOVCircle = false
