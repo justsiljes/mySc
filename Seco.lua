@@ -9,33 +9,33 @@ local Camera = workspace.CurrentCamera
 -- ملاحظة: زر P وتوقيتاته الزمنية محفوظة تماماً خارج السكربت دون أي تعديل.
 local Settings = {
 	ToggleKey = Enum.KeyCode.K,        -- زر التشغيل
-	MaxDuration = 0.24,                -- مدة أقصر تناسب تسلسل الماكرو السريع وتمنع استمرار الشبكة طويلاً
-	RetriggerCooldown = 0.14,          -- منع تداخل ضغطات K المتقاربة داخل نفس دورة الماكرو
+	MaxDuration = 0.22,                -- مدة قصيرة ومضبوطة تغطي تسلسل الطلقات السريع في الماكرو
+	RetriggerCooldown = 0.05,          -- مهلة قصيرة تسمح بتجاوب K الثانية في الماكرو دون تعارض
 	RequireShootToPull = true,         -- منع السحب إذا تم تفعيل الماكرو ولم يحدث إطلاق
 	NoShootGraceWindow = 0.08,         -- مهلة قصيرة لانتظار Left Button بعد K
-	StopOnShoot = true,                -- إطفاء تلقائي بعد الإطلاق
-	ShootReleaseDelay = 0.035,         -- مهلة قصيرة تناسب سرعة Left Button في الماكرو
+	StopOnShoot = false,               -- عدم الإطفاء بعد أول Left Button لأن الماكرو يكرر الإطلاق بسرعة
+	ShootReleaseDelay = 0.04,          -- يُستخدم فقط إذا تم تفعيل StopOnShoot
 
-	-- لوك خفيف + شكل طبيعي + تقليل ضياع الطلقات مع الماكرو الجديد
-	BaseAssist = 0.125,                -- سحب تلقائي خفيف يحافظ على اللوك الخفيف والشكل الطبيعي
-	AssistStrength = 1.08,             -- مواكبة سلسة لحركة اليد
-	CloseRangeMagnet = 0.035,          -- تثبيت خفيف جداً قرب الهدف
-	RampUpTime = 0.02,                 -- استجابة سريعة للحاق بالهدف قبل خروج الطلقة
+	-- لوك خفيف + ثبات أفضل للطلقات المتكررة في الماكرو
+	BaseAssist = 0.15,                 -- سحب أساسي متوازن يمنع ضياع الطلقات
+	AssistStrength = 1.18,             -- مواكبة سلسة لحركة اليد
+	CloseRangeMagnet = 0.04,           -- تثبيت خفيف قرب الهدف
+	RampUpTime = 0.015,                -- استجابة سريعة جداً للحاق بالهدف قبل خروج الطلقة
 	MinMouseMove = 0.03,               -- يلتقط الحركات الدقيقة على حساسية منخفضة
-	MaxHandMove = 11.5,                -- كبح طفرات حركة اليد القوية حتى لا يطير الإيم عن الهدف
-	HandSmoothness = 0.58,             -- تنعيم متوازن يبقي الحركة طبيعية ويقلل ضياع الطلقات
-	BaseComfortRadius = 9,             -- منطقة راحة مضبوطة حتى لا تضطر لتوجيه الإيم يدوياً بقوة
-	MaxCloseComfortRadius = 15,        -- منطقة راحة متوازنة في القريب
-	ComfortFactor = 0.58,              -- يحافظ على مكان الطلقة داخل منطقة الرأس
-	DirectionalAssistWeight = 0.34,    -- مرونة جيدة مع حركة اليد والماكرو السريع
+	MaxHandMove = 12.5,                -- كبح طفرات حركة اليد القوية دون إضعاف التتبع
+	HandSmoothness = 0.58,             -- تنعيم متوازن يحافظ على الشكل الطبيعي
+	BaseComfortRadius = 10,            -- منطقة راحة مضبوطة
+	MaxCloseComfortRadius = 16,        -- منطقة راحة متوازنة في القريب
+	ComfortFactor = 0.62,              -- يحافظ على ثبات المؤشر على الرأس أثناء التسلسل السريع
+	DirectionalAssistWeight = 0.30,    -- مرونة عالية مع تغير حركة اليد والماكرو
 
 	-- نقطة الإصابة
 	HeadHeightRatio = 0.25,            -- منتصف الرأس أو فوقه بقليل لتفادي الرقبة والتورسو
 	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast)
 
 	-- البحث والتوافق مع FOV 84 وحركة الماوس
-	FOVRadius = 130,
-	MaxDistance = 600,
+	FOVRadius = 115,
+	MaxDistance = 552,
 	TargetPart = "Head",
 	TeamCheck = false,
 	ShowFOVCircle = false
@@ -275,11 +275,11 @@ RunService:BindToRenderStep("HandFlowAimAssist", Enum.RenderPriority.Camera.Valu
 		comfortScale = Settings.ComfortFactor + (1 - Settings.ComfortFactor) * t
 	end
 
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.55, 1)
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.65, 1)
 
 	local baseAlpha = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.78)
-	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.68)
+	local handContribution = smoothedHandAlpha * math.max(comfortScale, 0.82)
+	local totalAlpha = math.clamp((baseAlpha + handContribution + magnetAlpha * comfortScale) * ramp, 0, 0.70)
 
 	local targetCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
 	Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, totalAlpha)
