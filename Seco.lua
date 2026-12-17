@@ -45,8 +45,8 @@ local Settings = {
 	PredictionFactor = 0.005,          -- توقع خفيف جداً لعدم إبعاد النقطة عن منتصف/حدود الرأس
 
 	-- البحث والرؤية
-	FOVRadius = 115,                   -- نصف قطر الالتقاط حول موقع الماوس الفعلي
-	MaxDistance = 552,                 -- أقصى مسافة للهدف
+	FOVRadius = 130,                   -- نصف قطر الالتقاط حول موقع الماوس الفعلي
+	MaxDistance = 600,                 -- أقصى مسافة للهدف
 	TargetPart = "Head",               -- الجزء المستهدف
 	TeamCheck = false,                 -- تجاهل لاعبي نفس الفريق
 	ShowFOVCircle = false              -- إظهار دائرة بصرية حول الماوس تراعي IgnoreGuiInset
