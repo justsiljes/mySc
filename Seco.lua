@@ -15,14 +15,13 @@ local Config = {
 	MaxActiveDuration = 0.20,          -- ينطفئ تلقائياً بعد 0.2 ثانية إذا لم يُطفأ يدوياً
 	ToggleDebounce = 0.06,             -- منع التبديل المزدوج العرضي
 
-	-- التوجيه نحو الرأس ومنع الهزة النهائية والارتداد
+	-- تتبع مستمر ومنسجم مع حركة اليد والهدف
 	TargetPartName = "Head",
-	HeadCenterOffsetRatio = 0.10,      -- قريب من منتصف الرأس لتوجيه متوازن
-	DeadzoneDegrees = 0.65,            -- إيقاف التوجيه عند الوصول لتفادي الهزة النهائية
-	ApproachSlowdownDegrees = 2.5,     -- منطقة تهدئة قبل الوصول لتلاشي السرعة بسلاسة
-	MaxAngularSpeedDegPerSec = 135,    -- أقصى سرعة زاوية بالدرجات/ثانية للحفاظ على مظهر طبيعي
-	SmoothnessResponsiveness = 10.5,   -- سرعة استجابة ناعمة ومستقرة بدون هزات
-	MouseInfluenceWeight = 0.30,       -- انسجام خفيف مع حركة اليد لتبدو الحركة طبيعية
+	HeadCenterOffsetRatio = 0.12,      -- قريب من منتصف الرأس
+	FollowStrength = 0.22,             -- قوة متابعة مستمرة وناعمة دون توقف مفاجئ
+	HandAlignmentWeight = 0.65,        -- انسجام قوي مع حركة يدك لتبدو الحركة طبيعية
+	MaxFrameBlend = 0.34,              -- سقف دمج مضبوط لتفادي الهزة المبالغ فيها
+	MinMouseDelta = 0.01,              -- التقاط حركة الماوس الدقيقة
 
 	-- البحث والرؤية
 	LockFOVPixels = 120,
@@ -34,7 +33,6 @@ local Session = {
 	isEnabled = false,
 	startedAt = 0,
 	lastToggleAt = 0,
-	currentAngularVel = 0,
 	targetPart = nil,
 	targetCharacter = nil
 }
@@ -42,7 +40,6 @@ local Session = {
 local function resetSession()
 	Session.isEnabled = false
 	Session.startedAt = 0
-	Session.currentAngularVel = 0
 	Session.targetPart = nil
 	Session.targetCharacter = nil
 end
@@ -105,16 +102,6 @@ local function acquireTarget(cursorPos)
 	return chosenPart, chosenChar
 end
 
-local function signedAngleBetween(fromVec, toVec, axisVec)
-	local f = fromVec.Unit
-	local t = toVec.Unit
-	local dotVal = math.clamp(f:Dot(t), -1, 1)
-	local angleDeg = math.deg(math.acos(dotVal))
-	local crossVal = f:Cross(t)
-	local sign = crossVal:Dot(axisVec) >= 0 and 1 or -1
-	return angleDeg * sign, angleDeg
-end
-
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
 	if input.KeyCode ~= Config.ToggleKey then return end
@@ -135,13 +122,12 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if part and char then
 		Session.isEnabled = true
 		Session.startedAt = now
-		Session.currentAngularVel = 0
 		Session.targetPart = part
 		Session.targetCharacter = char
 	end
 end)
 
-RunService:BindToRenderStep("CleanNaturalHeadAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
+RunService:BindToRenderStep("SmoothHandSyncedHeadTrack", Enum.RenderPriority.Camera.Value + 1, function(dt)
 	if not Session.isEnabled then
 		return
 	end
@@ -174,72 +160,32 @@ RunService:BindToRenderStep("CleanNaturalHeadAim", Enum.RenderPriority.Camera.Va
 	end
 
 	local camPos = cam.CFrame.Position
-	local desiredLook = aimPoint - camPos
-	if desiredLook.Magnitude <= 0.001 then
-		Session.currentAngularVel = 0
-		return
-	end
-	desiredLook = desiredLook.Unit
-
-	local currentLook = cam.CFrame.LookVector
-	local totalAngleDeg = math.deg(math.acos(math.clamp(currentLook:Dot(desiredLook), -1, 1)))
-
-	if totalAngleDeg <= Config.DeadzoneDegrees then
-		Session.currentAngularVel = 0
+	local toTarget = aimPoint - camPos
+	if toTarget.Magnitude <= 0.001 then
 		return
 	end
 
 	local safeDt = math.min(dt, 0.05)
-	local updatedCFrame = cam.CFrame
+	local mouseDelta = UserInputService:GetMouseDelta()
+	local moveMag = mouseDelta.Magnitude
 
-	-- تهدئة تدريجية قرب نقطة الوصول لمنع الهزة المفاجئة في النهاية
-	local approachScale = math.clamp((totalAngleDeg - Config.DeadzoneDegrees) / math.max(Config.ApproachSlowdownDegrees - Config.DeadzoneDegrees, 0.01), 0.15, 1)
-	local smoothApproach = approachScale * approachScale * (3 - 2 * approachScale)
-
-	-- تحريك أفقي حول المحور العلوي للعالم لتجنب دوران الكاميرا المائل
-	local horizFrom = Vector3.new(currentLook.X, 0, currentLook.Z)
-	local horizTo = Vector3.new(desiredLook.X, 0, desiredLook.Z)
-
-	if horizFrom.Magnitude > 0.0001 and horizTo.Magnitude > 0.0001 then
-		local signedYaw, _ = signedAngleBetween(horizFrom, horizTo, Vector3.yAxis)
-		local mouseDelta = UserInputService:GetMouseDelta()
-		local handBias = math.clamp(-mouseDelta.X * Config.MouseInfluenceWeight, -8, 8) * smoothApproach
-
-		local maxAllowedYawSpeed = Config.MaxAngularSpeedDegPerSec * smoothApproach
-		local desiredYawSpeed = math.clamp((signedYaw / math.max(safeDt, 0.001)) * 0.35 * smoothApproach + handBias, -maxAllowedYawSpeed, maxAllowedYawSpeed)
-		local blend = 1 - math.exp(-Config.SmoothnessResponsiveness * safeDt)
-		Session.currentAngularVel += (desiredYawSpeed - Session.currentAngularVel) * blend
-
-		if math.abs(signedYaw) <= Config.DeadzoneDegrees then
-			Session.currentAngularVel = 0
-		else
-			local stepYawDeg = Session.currentAngularVel * safeDt
-			if math.abs(stepYawDeg) > math.abs(signedYaw) then
-				stepYawDeg = signedYaw
-				Session.currentAngularVel = 0
-			end
-
-			updatedCFrame = CFrame.new(camPos) * CFrame.fromAxisAngle(Vector3.yAxis, math.rad(stepYawDeg)) * updatedCFrame.Rotation
+	-- قياس مدى توافق حركة الماوس مع اتجاه الهدف على الشاشة
+	local screenPt, onScreen = cam:WorldToViewportPoint(aimPoint)
+	local handFactor = 1.0
+	if onScreen and moveMag >= Config.MinMouseDelta then
+		local mousePos = UserInputService:GetMouseLocation()
+		local toTarget2D = Vector2.new(screenPt.X, screenPt.Y) - mousePos
+		if toTarget2D.Magnitude > 0.001 then
+			local alignment = math.clamp((mouseDelta.Unit):Dot(toTarget2D.Unit), 0, 1)
+			handFactor = (1 - Config.HandAlignmentWeight) + (alignment * Config.HandAlignmentWeight)
 		end
 	end
 
-	-- تعديل ارتفاع ناعم ومحدود نحو مستوى الرأس دون نتعة في النهاية
-	local currentPitch = math.asin(math.clamp(updatedCFrame.LookVector.Y, -1, 1))
-	local targetPitch = math.asin(math.clamp(desiredLook.Y, -1, 1))
-	local pitchDiffDeg = math.deg(targetPitch - currentPitch)
+	local blend = 1 - math.exp(-Config.FollowStrength * 60 * safeDt)
+	local alpha = math.clamp(blend * (0.55 + 0.45 * handFactor), 0, Config.MaxFrameBlend)
 
-	if math.abs(pitchDiffDeg) > Config.DeadzoneDegrees then
-		local maxPitchStep = Config.MaxAngularSpeedDegPerSec * 0.45 * smoothApproach * safeDt
-		local pitchBlend = 1 - math.exp(-Config.SmoothnessResponsiveness * 0.75 * safeDt)
-		local pitchStepDeg = math.clamp(pitchDiffDeg * pitchBlend * smoothApproach, -maxPitchStep, maxPitchStep)
-
-		if math.abs(pitchStepDeg) > math.abs(pitchDiffDeg) then
-			pitchStepDeg = pitchDiffDeg
-		end
-
-		local rightAxis = updatedCFrame.RightVector
-		updatedCFrame = CFrame.new(camPos) * CFrame.fromAxisAngle(rightAxis, math.rad(pitchStepDeg)) * updatedCFrame.Rotation
+	if alpha > 0 then
+		local goalCFrame = CFrame.lookAt(camPos, aimPoint)
+		cam.CFrame = cam.CFrame:Lerp(goalCFrame, alpha)
 	end
-
-	cam.CFrame = updatedCFrame
 end)
