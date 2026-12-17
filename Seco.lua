@@ -6,22 +6,23 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
 -- ============================================================================
--- إعدادات موحدة ومتناسقة (الحساسية: DPI 250 | Sens 1.67 | Mult 0.17 | FOV 84)
+-- إعدادات موحدة ومتناسقة (الحساسية: DPI 250 | Sens 1.67 | Mult 0.17)
 -- ملاحظة: زر P خارجي ولا يملك أي وظيفة أو شرط داخل هذا السكربت.
 -- ============================================================================
 local Config = {
 	-- نظام التبديل والمدة
 	ToggleKey = Enum.KeyCode.K,
 	MaxActiveDuration = 0.20,          -- ينطفئ تلقائياً بعد 0.2 ثانية إذا لم يُطفأ يدوياً
-	ToggleDebounce = 0.06,             -- منع التبديل المزدوج العرضي خلال أجزاء الألف من الثانية
+	ToggleDebounce = 0.06,             -- منع التبديل المزدوج العرضي
 
-	-- التوجيه نحو الرأس ومنع الهزات والارتداد
+	-- التوجيه نحو الرأس ومنع الهزة النهائية والارتداد
 	TargetPartName = "Head",
 	HeadCenterOffsetRatio = 0.10,      -- قريب من منتصف الرأس لتوجيه متوازن
-	DeadzoneDegrees = 0.45,            -- إيقاف التوجيه الدقيق عند اقتراب الزاوية جداً لتفادي الارتداد
-	MaxAngularSpeedDegPerSec = 145,    -- أقصى سرعة زاوية بالدرجات/ثانية للحفاظ على مظهر طبيعي
-	SmoothnessResponsiveness = 11.5,   -- سرعة استجابة ناعمة ومستقرة بدون هزات قوية
-	MouseInfluenceWeight = 0.35,       -- انسجام خفيف مع حركة اليد لتبدو الحركة طبيعية
+	DeadzoneDegrees = 0.65,            -- إيقاف التوجيه عند الوصول لتفادي الهزة النهائية
+	ApproachSlowdownDegrees = 2.5,     -- منطقة تهدئة قبل الوصول لتلاشي السرعة بسلاسة
+	MaxAngularSpeedDegPerSec = 135,    -- أقصى سرعة زاوية بالدرجات/ثانية للحفاظ على مظهر طبيعي
+	SmoothnessResponsiveness = 10.5,   -- سرعة استجابة ناعمة ومستقرة بدون هزات
+	MouseInfluenceWeight = 0.30,       -- انسجام خفيف مع حركة اليد لتبدو الحركة طبيعية
 
 	-- البحث والرؤية
 	LockFOVPixels = 120,
@@ -104,7 +105,6 @@ local function acquireTarget(cursorPos)
 	return chosenPart, chosenChar
 end
 
--- حساب الزاوية الموقعة بين الاتجاه الحالي والاتجاه المطلوب حول محور معين
 local function signedAngleBetween(fromVec, toVec, axisVec)
 	local f = fromVec.Unit
 	local t = toVec.Unit
@@ -176,6 +176,7 @@ RunService:BindToRenderStep("CleanNaturalHeadAim", Enum.RenderPriority.Camera.Va
 	local camPos = cam.CFrame.Position
 	local desiredLook = aimPoint - camPos
 	if desiredLook.Magnitude <= 0.001 then
+		Session.currentAngularVel = 0
 		return
 	end
 	desiredLook = desiredLook.Unit
@@ -189,40 +190,52 @@ RunService:BindToRenderStep("CleanNaturalHeadAim", Enum.RenderPriority.Camera.Va
 	end
 
 	local safeDt = math.min(dt, 0.05)
+	local updatedCFrame = cam.CFrame
 
-	-- تحريك أفقي حول المحور العلوي للعالم لتجنب دوران الكاميرا المائل والاهتزاز العمودي العنيف
+	-- تهدئة تدريجية قرب نقطة الوصول لمنع الهزة المفاجئة في النهاية
+	local approachScale = math.clamp((totalAngleDeg - Config.DeadzoneDegrees) / math.max(Config.ApproachSlowdownDegrees - Config.DeadzoneDegrees, 0.01), 0.15, 1)
+	local smoothApproach = approachScale * approachScale * (3 - 2 * approachScale)
+
+	-- تحريك أفقي حول المحور العلوي للعالم لتجنب دوران الكاميرا المائل
 	local horizFrom = Vector3.new(currentLook.X, 0, currentLook.Z)
 	local horizTo = Vector3.new(desiredLook.X, 0, desiredLook.Z)
-
-	local updatedCFrame = cam.CFrame
 
 	if horizFrom.Magnitude > 0.0001 and horizTo.Magnitude > 0.0001 then
 		local signedYaw, _ = signedAngleBetween(horizFrom, horizTo, Vector3.yAxis)
 		local mouseDelta = UserInputService:GetMouseDelta()
-		local handBias = math.clamp(-mouseDelta.X * Config.MouseInfluenceWeight, -12, 12)
+		local handBias = math.clamp(-mouseDelta.X * Config.MouseInfluenceWeight, -8, 8) * smoothApproach
 
-		local desiredYawSpeed = math.clamp((signedYaw / math.max(safeDt, 0.001)) * 0.45 + handBias, -Config.MaxAngularSpeedDegPerSec, Config.MaxAngularSpeedDegPerSec)
+		local maxAllowedYawSpeed = Config.MaxAngularSpeedDegPerSec * smoothApproach
+		local desiredYawSpeed = math.clamp((signedYaw / math.max(safeDt, 0.001)) * 0.35 * smoothApproach + handBias, -maxAllowedYawSpeed, maxAllowedYawSpeed)
 		local blend = 1 - math.exp(-Config.SmoothnessResponsiveness * safeDt)
 		Session.currentAngularVel += (desiredYawSpeed - Session.currentAngularVel) * blend
 
-		local stepYawDeg = Session.currentAngularVel * safeDt
-		if math.abs(stepYawDeg) > math.abs(signedYaw) then
-			stepYawDeg = signedYaw
+		if math.abs(signedYaw) <= Config.DeadzoneDegrees then
 			Session.currentAngularVel = 0
-		end
+		else
+			local stepYawDeg = Session.currentAngularVel * safeDt
+			if math.abs(stepYawDeg) > math.abs(signedYaw) then
+				stepYawDeg = signedYaw
+				Session.currentAngularVel = 0
+			end
 
-		updatedCFrame = CFrame.new(camPos) * CFrame.fromAxisAngle(Vector3.yAxis, math.rad(stepYawDeg)) * updatedCFrame.Rotation
+			updatedCFrame = CFrame.new(camPos) * CFrame.fromAxisAngle(Vector3.yAxis, math.rad(stepYawDeg)) * updatedCFrame.Rotation
+		end
 	end
 
-	-- تعديل ارتفاع ناعم ومحدود نحو مستوى الرأس دون قفزات
+	-- تعديل ارتفاع ناعم ومحدود نحو مستوى الرأس دون نتعة في النهاية
 	local currentPitch = math.asin(math.clamp(updatedCFrame.LookVector.Y, -1, 1))
 	local targetPitch = math.asin(math.clamp(desiredLook.Y, -1, 1))
 	local pitchDiffDeg = math.deg(targetPitch - currentPitch)
 
 	if math.abs(pitchDiffDeg) > Config.DeadzoneDegrees then
-		local maxPitchStep = Config.MaxAngularSpeedDegPerSec * 0.55 * safeDt
-		local pitchBlend = 1 - math.exp(-Config.SmoothnessResponsiveness * 0.8 * safeDt)
-		local pitchStepDeg = math.clamp(pitchDiffDeg * pitchBlend, -maxPitchStep, maxPitchStep)
+		local maxPitchStep = Config.MaxAngularSpeedDegPerSec * 0.45 * smoothApproach * safeDt
+		local pitchBlend = 1 - math.exp(-Config.SmoothnessResponsiveness * 0.75 * safeDt)
+		local pitchStepDeg = math.clamp(pitchDiffDeg * pitchBlend * smoothApproach, -maxPitchStep, maxPitchStep)
+
+		if math.abs(pitchStepDeg) > math.abs(pitchDiffDeg) then
+			pitchStepDeg = pitchDiffDeg
+		end
 
 		local rightAxis = updatedCFrame.RightVector
 		updatedCFrame = CFrame.new(camPos) * CFrame.fromAxisAngle(rightAxis, math.rad(pitchStepDeg)) * updatedCFrame.Rotation
