@@ -9,38 +9,39 @@ local Camera = workspace.CurrentCamera
 -- 1. الإعدادات وحالة الجلسة (Settings & State Gate)
 -- مرجع إعدادات اللاعب: DPI 250 | Roblox Sensitivity 1.67 | Sens Multiplier 0.17
 -- مرجع FOV الخارجي: 84 (لا يتم تعديل Camera.FieldOfView داخل هذا السكربت)
--- ملاحظة: زر P وتوقيتاته الزمنية خارج السكربت تماماً ولا يتم التحكم بها أو تعديلها هنا.
+-- تسلسل الماكرو المرجعي: p(21ms p / 1ms r) -> rc(10ms p / 10ms r) -> k(15ms p / 1ms r) -> lc(10ms p / 10ms r) -> rc(10ms p / 10ms r) -> p(10ms p / 1ms r)
+-- ملاحظة: ضغط زر p موجود خارجياً ولا يؤدي أي وظيفة أو شرط أو تأثير داخل هذا السكربت.
 -- ============================================================================
 local Settings = {
-	ToggleKey = Enum.KeyCode.K,        -- زر تشغيل الجلسة
-	MaxDuration = 0.19,                -- مدة قصيرة ومضبوطة تغطي نبضات الماكرو دون إطالة
-	FollowWindowAfterShot = 0.11,      -- تكبير مدة اللحاق القصير بعد الإطلاق لتقليل مرور الطلقة بجانب الرأس
-	PostShotBoostMultiplier = 1.22,    -- زيادة خفيفة ومنضبطة خلال نافذة اللحاق بعد الإطلاق
-	RetriggerCooldown = 0.085,         -- منع التداخل العشوائي السريع بين نبضات K المتكررة
-	RequireShootToPull = true,         -- اشتراط وجود إطلاق (Left Button) للسحب
-	NoShootGraceWindow = 0.065,        -- مهلة قصيرة لانتظار الإطلاق بعد K
-	StopOnShoot = true,               -- عدم الإيقاف بعد أول ضغطة إطلاق لتغطية النبضات المتقاربة
+	ToggleKey = Enum.KeyCode.K,        -- زر تشغيل الجلسة (k)
+	MaxDuration = 0.14,                -- مدة مختصرة تلائم سرعة التسلسل بين k و lc
+	FollowWindowAfterShot = 0.075,     -- متابعة قصيرة وهادئة بعد lc لتقليل مرور الطلقة بجانب الرأس
+	PostShotBoostMultiplier = 1.06,    -- دعم خفيف جداً بعد lc لمنع مظهر الصعود والهبوط المفاجئ
+	RetriggerCooldown = 0.08,          -- منع التداخل العشوائي السريع عند تكرار الماكرو
+	RequireShootToPull = true,         -- اشتراط وصول lc للسحب
+	NoShootGraceWindow = 0.05,         -- مهلة قصيرة تناسب الفارق الزمني بين k و lc
+	StopOnShoot = false,               -- إبقاء التتبع طوال المدة القصيرة لتغطية الإطلاق
 
-	-- موازنة السحب والنعومة والسرعة
-	BaseAssist = 0.118,                -- سحب أساسي متوازن للحاق تحرك الرأس دون ثقل
-	AssistStrength = 1.15,             -- استجابة متوازنة مع حركة اليد
-	CloseRangeMagnet = 0.025,          -- تثبيت خفيف جداً لتجنب السحب القسري أو الارتداد
-	RampUpTime = 0.02,                 -- تدرج بداية سريع ومنضبط لتقليل التأخر عن مكان الخصم الحالي
+	-- موازنة السحب والنعومة لتفادي مظهر الصعود والهبوط وضياع الطلقة
+	BaseAssist = 0.095,                -- سحب أساسي هادئ ومنسجم مع حركة الشاشة الطبيعية
+	AssistStrength = 1.05,             -- استجابة متوازنة مع حركة اليد
+	CloseRangeMagnet = 0.02,           -- تثبيت خفيف جداً لتجنب السحب القسري أو الارتداد
+	RampUpTime = 0.02,                 -- بداية سريعة ومستقرة
 	MinMouseMove = 0.03,               -- التقاط الحركات الدقيقة على حساسية منخفضة
-	MaxHandMove = 11.0,                -- كبح طفرات سرعة اليد القوية لمنع تجاوز الهدف أو ضياع الطلقات
-	HandSmoothness = 0.60,             -- تنعيم متوازن يلحق تحرك الرأس السريع ويقلل الارتداد
-	SoftDeadzone = 0.85,               -- منطقة توقف ناعمة ومضبوطة لتقليل الخطأ قرب مركز الرأس
-	ComfortRadius = 10,                -- منطقة راحة مضبوطة حول الرأس
-	ComfortFactor = 0.72,              -- إبقاء استجابة أوضح عند تحرك الرأس لتقليل مرور الطلقة بجانبه
-	DirectionalAssistWeight = 0.40,    -- موازنة اتجاه حركة اليد مع السحب لتبدو الحركة طبيعية
-	MaxTotalAlpha = 0.64,              -- سقف سحب متوازن يحافظ على الشكل الطبيعي
+	MaxHandMove = 10.5,                -- كبح طفرات سرعة اليد لتفادي تجاوز الهدف أو التذبذب
+	HandSmoothness = 0.48,             -- تنعيم متوازن يقلل مظهر الطلوع فوق والنزول تحت
+	SoftDeadzone = 1.20,               -- منطقة توقف ناعمة تمنع التذبذب الدقيق قرب مركز الرأس
+	ComfortRadius = 12,                -- منطقة راحة متوازنة حول الرأس
+	ComfortFactor = 0.64,              -- موازنة الاستجابة قرب الرأس دون شد عمودي مبالغ فيه
+	DirectionalAssistWeight = 0.46,    -- موازنة اتجاه حركة اليد مع السحب لتبدو الحركة طبيعية
+	MaxTotalAlpha = 0.58,              -- سقف سحب متوازن يحافظ على الشكل الطبيعي
 
 	-- نقطة الإصابة والتنبؤ
-	HeadHeightRatio = 0.25,            -- أعلى قليلاً من منتصف الرأس لتفادي الرقبة والتورسو
+	HeadHeightRatio = 0.24,            -- ارتفاع مناسب قريب من أعلى منتصف الرأس لتفادي الرقبة والصعود المفرط
 	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast)
 
 	-- البحث والرؤية
-	FOVRadius = 125,                   -- نصف قطر الالتقاط حول موقع الماوس الفعلي
+	FOVRadius = 115,                   -- نصف قطر الالتقاط حول موقع الماوس الفعلي
 	MaxDistance = 552,                 -- أقصى مسافة للهدف
 	TargetPart = "Head",               -- الجزء المستهدف
 	TeamCheck = false,                 -- تجاهل لاعبي نفس الفريق
@@ -177,6 +178,7 @@ end
 
 -- ============================================================================
 -- 4. استقبال المدخلات وحماية التداخل (Input & Macro Guard)
+-- زر p يُضغط خارجياً ولا يملك أي استجابة أو شرط هنا.
 -- ============================================================================
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
@@ -242,7 +244,7 @@ local function computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
 		local aimDir = delta2D / dist2D
 		local alignment = math.clamp(moveDir:Dot(aimDir), 0, 1)
 		local dirWeight = (1 - Settings.DirectionalAssistWeight) + (alignment * Settings.DirectionalAssistWeight)
-		targetHand = ((cappedSpeed * Settings.AssistStrength) / math.max(dist2D, 13)) * dirWeight
+		targetHand = ((cappedSpeed * Settings.AssistStrength) / math.max(dist2D, 14)) * dirWeight
 	end
 
 	local smoothFactor = math.clamp(Settings.HandSmoothness * 60 * dt, 0, 1)
@@ -259,9 +261,9 @@ local function computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
 
 	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.45, 1)
 	local base = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local hand = State.smoothedHand * math.max(comfortScale, 0.78)
+	local hand = State.smoothedHand * math.max(comfortScale, 0.75)
 
-	-- لحاق قصير ومضبوط بعد الإطلاق لتقليل مرور الطلقة بجانب الرأس عند تحركه
+	-- دعم خفيف وقصير جداً بعد lc لتقليل مظهر الصعود والهبوط المفاجئ
 	local postShotBoost = 1
 	if State.shootTime and Settings.FollowWindowAfterShot > 0 then
 		local sinceShot = now - State.shootTime
