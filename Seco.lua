@@ -14,39 +14,39 @@ local Camera = workspace.CurrentCamera
 -- ============================================================================
 local Settings = {
 	ToggleKey = Enum.KeyCode.K,        -- زر تشغيل الجلسة (k)
-	MaxDuration = 0.17,                -- مدة فعالة تغطي نبضات الماكرو
-	FollowWindowAfterShot = 0.105,     -- متابعة قصيرة بعد lc لتقليل ضياع الطلقات
-	PostShotBoostMultiplier = 1.25,    -- دعم أقوى بعد lc للحاق بالهدف قبل أو أثناء الإطلاق
+	MaxDuration = 0.16,                -- مدة فعالة تغطي نبضات الماكرو
+	FollowWindowAfterShot = 0.095,     -- متابعة قصيرة بعد lc لتقليل ضياع الطلقات
+	PostShotBoostMultiplier = 1.12,    -- دعم خفيف ومنضبط بعد lc دون هزات
 	RetriggerCooldown = 0.08,          -- منع التداخل العشوائي السريع عند تكرار الماكرو
 	RequireShootToPull = true,         -- اشتراط وصول lc للسحب
 	NoShootGraceWindow = 0.055,        -- مهلة قصيرة تناسب الفارق الزمني بين k و lc
 	StopOnShoot = false,               -- إبقاء التتبع طوال المدة القصيرة لتغطية الإطلاق
 
-	-- تقوية السحب والفايتات القريبة وتقليل ضياع الطلقات
-	BaseAssist = 0.155,                -- سحب أساسي أقوى للحاق بالهدف وتقليل الطلقات الضائعة
-	AssistStrength = 1.35,             -- استجابة أقوى مع حركة اليد
-	CloseRangeMagnet = 0.055,          -- جذب أوضح في الفايتات القريبة
-	RampUpTime = 0.01,                 -- وصول سريع للسحب الفعال
-	MinMouseMove = 0.02,               -- التقاط الحركات الدقيقة على حساسية منخفضة
-	MaxHandMove = 12.5,                -- حد أعلى لحركة اليد لتغطية الحركات السريعة
-	HandSmoothness = 0.72,             -- تنعيم أسرع لتقليل التأخر عن موقع الهدف الحالي
-	SoftDeadzone = 0.65,               -- منطقة توقف ضيقة لزيادة الدقة قرب نقطة الإصابة
-	ComfortRadius = 8,                 -- نطاق راحة أصغر لعدم إضعاف السحب قرب الرأس
-	ComfortFactor = 0.85,              -- إبقاء قوة السحب عالية داخل منطقة الراحة
-	DirectionalAssistWeight = 0.32,    -- تقليل أثر اختلاف اتجاه اليد حتى لا يضعف السحب
-	MaxTotalAlpha = 0.76,              -- سقف سحب أعلى لزيادة الفعالية في القريب والبعيد
+	-- موازنة الدقة والمظهر الطبيعي في التصوير بدون هزات
+	BaseAssist = 0.125,                -- سحب أساسي متوازن يقلل ضياع الطلقات دون ثقل
+	AssistStrength = 1.18,             -- استجابة متزنة مع حركة اليد
+	CloseRangeMagnet = 0.025,          -- تثبيت خفيف جداً لتجنب السحب القسري أو الاهتزاز
+	RampUpTime = 0.016,                -- بداية سريعة ومستقرة
+	MinMouseMove = 0.025,              -- التقاط الحركات الدقيقة على حساسية منخفضة
+	MaxHandMove = 11.0,                -- كبح طفرات اليد لمنع الهزات أو تجاوز الهدف
+	HandSmoothness = 0.54,             -- تنعيم متوازن يحافظ على مظهر طبيعي بدون هزات
+	SoftDeadzone = 0.80,               -- منطقة توقف ناعمة تقلل الأخطاء الدقيقة دون تذبذب
+	ComfortRadius = 10,                -- نطاق راحة متوازن حول الرأس
+	ComfortFactor = 0.72,              -- إبقاء استجابة جيدة قرب الرأس لتقليل مرور الطلقة بجانبه
+	DirectionalAssistWeight = 0.40,    -- موازنة اتجاه حركة اليد مع السحب لتبدو الحركة طبيعية
+	MaxTotalAlpha = 0.64,              -- سقف سحب مضبوط يحافظ على المظهر الطبيعي في التصوير
 
 	-- حالة البراشوت / الإطلاق من الأعلى نحو هدف على الأرض
 	ParachuteHeightDiffThreshold = 14, -- فارق ارتفاع تقريبي يشير لكونك أعلى من الهدف (مثل البراشوت)
-	ParachuteGroundLead = 0.02,        -- تعويض خفيف لحركة الهدف على الأرض عند الإطلاق من الأعلى
+	ParachuteGroundLead = 0.012,       -- تعويض خفيف جداً ومضبوط لحركة الهدف على الأرض
 
-	-- نقطة الإصابة والتنبؤ
+	-- نقطة الإصابة والتنبؤ الخفيف المنضبط
 	HeadHeightRatio = 0.24,            -- ارتفاع مناسب قريب من أعلى منتصف الرأس لتفادي الرقبة
-	PredictionFactor = 0.0,            -- 0 للأسلحة الفورية (Raycast)
+	PredictionFactor = 0.015,          -- توقع خفيف جداً ومنضبط لتقليل الضياع دون إفساد المظهر
 
 	-- البحث والرؤية
-	FOVRadius = 115,                   -- نصف قطر الالتقاط حول موقع الماوس الفعلي
-	MaxDistance = 552,                 -- أقصى مسافة للهدف
+	FOVRadius = 132,                   -- نصف قطر الالتقاط حول موقع الماوس الفعلي
+	MaxDistance = 600,                 -- أقصى مسافة للهدف
 	TargetPart = "Head",               -- الجزء المستهدف
 	TeamCheck = false,                 -- تجاهل لاعبي نفس الفريق
 	ShowFOVCircle = false              -- إظهار دائرة بصرية حول الماوس تراعي IgnoreGuiInset
@@ -269,7 +269,7 @@ local function computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
 		local aimDir = delta2D / dist2D
 		local alignment = math.clamp(moveDir:Dot(aimDir), 0, 1)
 		local dirWeight = (1 - Settings.DirectionalAssistWeight) + (alignment * Settings.DirectionalAssistWeight)
-		targetHand = ((cappedSpeed * Settings.AssistStrength) / math.max(dist2D, 11)) * dirWeight
+		targetHand = ((cappedSpeed * Settings.AssistStrength) / math.max(dist2D, 12)) * dirWeight
 	end
 
 	local smoothFactor = math.clamp(Settings.HandSmoothness * 60 * dt, 0, 1)
@@ -282,11 +282,11 @@ local function computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
 	end
 
 	local proximity = math.clamp(1 - (dist2D / math.max(Settings.FOVRadius, 1)), 0, 1)
-	local magnet = (proximity ^ 1.4) * Settings.CloseRangeMagnet
+	local magnet = (proximity ^ 1.5) * Settings.CloseRangeMagnet
 
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.65, 1)
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.55, 1)
 	local base = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local hand = State.smoothedHand * math.max(comfortScale, 0.85)
+	local hand = State.smoothedHand * math.max(comfortScale, 0.80)
 
 	local postShotBoost = 1
 	if State.shootTime and Settings.FollowWindowAfterShot > 0 then
