@@ -15,34 +15,34 @@ local Camera = workspace.CurrentCamera
 local Settings = {
 	ToggleKey = Enum.KeyCode.K,        -- زر التبديل (تشغيل / إيقاف)
 	MaxDuration = 0.20,                -- إيقاف تلقائي بعد 0.2 ثانية إذا لم يتم إطفاؤه مسبقاً
-	FollowWindowAfterShot = 0.08,      -- متابعة قصيرة بعد الإطلاق ضمن مدة التفعيل
-	PostShotBoostMultiplier = 1.08,    -- دعم خفيف ومنضبط بعد الإطلاق دون هزات
+	FollowWindowAfterShot = 0.09,      -- متابعة قصيرة بعد الإطلاق لتقليل التأخر عند حركة الخصم
+	PostShotBoostMultiplier = 1.14,    -- دعم خفيف بعد الإطلاق لمواكبة حركة الخصم
 	RetriggerCooldown = 0.07,          -- منع التداخل اللحظي السريع عند التبديل
 	RequireShootToPull = false,        -- السماح بالاستمرار بمجرد التفعيل دون اشتراط ضغطة إطلاق مسبقة
 	NoShootGraceWindow = 0.20,         -- متوافق مع مدة التفعيل الكاملة 0.2 ثانية
 	StopOnShoot = false,               -- الاستمرار طوال مدة التفعيل حتى 0.2 ثانية أو الإيقاف اليدوي
 
-	-- موازنة الانجذاب لمنتصف الرأس أو أقرب منطقة له مع مراعاة الطبيعة
-	BaseAssist = 0.125,                -- سحب أساسي متوازن دون ثقل
-	AssistStrength = 1.18,             -- استجابة متزنة مع حركة اليد
+	-- موازنة سرعة اللحاق وتقليل التأخر عن موقع الخصم الحالي
+	BaseAssist = 0.15,                 -- سحب أساسي أسرع قليلاً لملاحقة حركة الخصم قبل الإطلاق
+	AssistStrength = 1.25,             -- استجابة أوضح مع حركة اليد
 	CloseRangeMagnet = 0.025,          -- تثبيت خفيف جداً لتجنب السحب القسري أو الاهتزاز
-	RampUpTime = 0.015,                -- بداية سريعة ومستقرة
-	MinMouseMove = 0.025,              -- التقاط الحركات الدقيقة على حساسية منخفضة
-	MaxHandMove = 11.0,                -- كبح طفرات اليد لمنع الهزات أو تجاوز الهدف
-	HandSmoothness = 0.56,             -- تنعيم متوازن يقلل الانحراف والارتداد
-	SoftDeadzone = 0.65,               -- منطقة توقف ناعمة قرب مركز الرأس
+	RampUpTime = 0.008,                -- وصول أسرع للاستجابة الفعالة عند بدء التتبع
+	MinMouseMove = 0.02,               -- التقاط الحركات الدقيقة على حساسية منخفضة
+	MaxHandMove = 11.5,                -- كبح طفرات اليد لمنع الهزات أو تجاوز الهدف
+	HandSmoothness = 0.68,             -- تنعيم أسرع لتقليل التأخر خلف الخصم المتحرك
+	SoftDeadzone = 0.45,               -- منطقة توقف ضيقة لمتابعة أدق عند تحرك الرأس
 	ComfortRadius = 8,                 -- نطاق راحة مضبوط حول مركز الرأس
-	ComfortFactor = 0.78,              -- إبقاء التوجيه متماسكاً قرب منتصف الرأس
-	DirectionalAssistWeight = 0.38,    -- موازنة اتجاه حركة اليد مع السحب لتبدو الحركة طبيعية
-	MaxTotalAlpha = 0.62,              -- سقف سحب مضبوط يحافظ على المظهر الطبيعي
+	ComfortFactor = 0.80,              -- إبقاء التوجيه متماسكاً قرب منتصف الرأس
+	DirectionalAssistWeight = 0.35,    -- موازنة اتجاه حركة اليد مع السحب لتبدو الحركة طبيعية
+	MaxTotalAlpha = 0.72,              -- سقف سحب مضبوط يواكب حركة الخصم دون قفزات مفرطة
 
 	-- حالة البراشوت / الإطلاق من الأعلى نحو هدف على الأرض
 	ParachuteHeightDiffThreshold = 14, -- فارق ارتفاع تقريبي يشير لكونك أعلى من الهدف (مثل البراشوت)
-	ParachuteGroundLead = 0.010,       -- تعويض خفيف جداً ومضبوط لحركة الهدف على الأرض
+	ParachuteGroundLead = 0.012,       -- تعويض خفيف جداً ومضبوط لحركة الهدف على الأرض
 
 	-- نقطة الإصابة والتنبؤ الخفيف المنضبط
 	HeadHeightRatio = 0.05,            -- قريب جداً من منتصف الرأس لتفادي الخروج عنه
-	PredictionFactor = 0.005,          -- توقع خفيف جداً لعدم إبعاد النقطة عن منتصف/حدود الرأس
+	PredictionFactor = 0.010,          -- توقع خفيف جداً لتقليل التأخر عند حركة الخصم
 
 	-- البحث والرؤية
 	FOVRadius = 130,                   -- نصف قطر الالتقاط حول موقع الماوس الفعلي
@@ -284,7 +284,7 @@ local function computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
 	local proximity = math.clamp(1 - (dist2D / math.max(Settings.FOVRadius, 1)), 0, 1)
 	local magnet = (proximity ^ 1.5) * Settings.CloseRangeMagnet
 
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.55, 1)
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.65, 1)
 	local base = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
 	local hand = State.smoothedHand * math.max(comfortScale, 0.80)
 
