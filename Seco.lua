@@ -6,320 +6,227 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
 -- ============================================================================
--- 1. الإعدادات وحالة الجلسة (Settings & State Gate)
--- مرجع إعدادات اللاعب: DPI 250 | Roblox Sensitivity 1.67 | Sens Multiplier 0.17
--- مرجع FOV الخارجي: 84 (لا يتم تعديل Camera.FieldOfView داخل هذا السكربت)
--- ملاحظة: ضغط زر p موجود خارجياً ولا يؤدي أي وظيفة أو شرط أو تأثير داخل هذا السكربت.
+-- إعدادات موحدة ومتناسقة (الحساسية: DPI 250 | Sens 1.67 | Mult 0.17 | FOV 84)
+-- ملاحظة: زر P خارجي ولا يملك أي وظيفة أو شرط داخل هذا السكربت.
 -- ============================================================================
-local Settings = {
-	ToggleKey = Enum.KeyCode.K,        -- زر التبديل (تشغيل / إيقاف)
-	MaxDuration = 0.20,                -- إيقاف تلقائي بعد 0.2 ثانية إذا لم يتم إطفاؤه مسبقاً
-	FollowWindowAfterShot = 0.06,      -- متابعة قصيرة وهادئة بعد الإطلاق
-	PostShotBoostMultiplier = 1.02,    -- دعم طفيف جداً للحفاظ على طبيعية الحركة
-	RetriggerCooldown = 0.07,          -- منع التداخل اللحظي السريع عند التبديل
-	RequireShootToPull = false,        -- استمرار السحب بمجرد التفعيل حتى 0.2s أو الإيقاف اليدوي
-	NoShootGraceWindow = 0.20,         -- متوافق مع مدة التفعيل الكاملة 0.2 ثانية
-	StopOnShoot = false,               -- عدم الإيقاف الفوري عند الإطلاق
+local Config = {
+	-- نظام التبديل والمدة
+	ToggleKey = Enum.KeyCode.K,
+	MaxActiveDuration = 0.20,          -- ينطفئ تلقائياً بعد 0.2 ثانية إذا لم يُطفأ يدوياً
+	ToggleDebounce = 0.06,             -- منع التبديل المزدوج العرضي خلال أجزاء الألف من الثانية
 
-	-- موازنة السحب والنعومة (حركة طبيعية غير مفضوحة وثبات أفضل على الرأس)
-	BaseAssist = 0.085,                -- سحب أساسي هادئ ومندمج مع حركة الماوس
-	AssistStrength = 0.92,             -- استجابة متوازنة مرتبطة بحركة اليد
-	CloseRangeMagnet = 0.015,          -- تثبيت خفيف جداً لتجنب السحب المفضوح
-	RampUpTime = 0.02,                 -- تدرج بداية ناعم ومريح للعين
-	MinMouseMove = 0.03,               -- التقاط الحركات الدقيقة على حساسية منخفضة
-	MaxHandMove = 9.5,                 -- كبح الطفرات الحادة للحفاظ على انسيابية التصوير
-	HandSmoothness = 0.44,             -- تنعيم متوازن يقلل مظهر السحب المصطنع
-	SoftDeadzone = 1.10,               -- منطقة توقف ناعمة تمنع التذبذب والقفزات الصغيرة
-	ComfortRadius = 12,                -- نطاق راحة متوازن حول الرأس
-	ComfortFactor = 0.68,              -- موازنة ناعمة قرب الرأس
-	DirectionalAssistWeight = 0.55,    -- ربط أقوى باتجاه حركة يدك لتبدو الحركة طبيعية
-	MaxTotalAlpha = 0.42,              -- سقف سحب منضبط جداً لتجنب الشكل المفضوح
-
-	-- نقطة الإصابة المباشرة بدون تنبؤ
-	HeadHeightRatio = 0.16,            -- موضع متوازن على الرأس لتفادي الانحراف للرقبة أو الأعلى
-	PredictionFactor = 0.0,            -- 0 لتفادي التنبؤ غير الدقيق وضياع الطلقات
+	-- التوجيه نحو الرأس ومنع الهزات والارتداد
+	TargetPartName = "Head",
+	HeadCenterOffsetRatio = 0.10,      -- قريب من منتصف الرأس لتوجيه متوازن
+	DeadzoneDegrees = 0.45,            -- إيقاف التوجيه الدقيق عند اقتراب الزاوية جداً لتفادي الارتداد
+	MaxAngularSpeedDegPerSec = 145,    -- أقصى سرعة زاوية بالدرجات/ثانية للحفاظ على مظهر طبيعي
+	SmoothnessResponsiveness = 11.5,   -- سرعة استجابة ناعمة ومستقرة بدون هزات قوية
+	MouseInfluenceWeight = 0.35,       -- انسجام خفيف مع حركة اليد لتبدو الحركة طبيعية
 
 	-- البحث والرؤية
-	FOVRadius = 115,                   -- نصف قطر الالتقاط حول موقع الماوس الفعلي
-	MaxDistance = 552,                 -- أقصى مسافة للهدف
-	TargetPart = "Head",               -- الجزء المستهدف
-	TeamCheck = false,                 -- تجاهل لاعبي نفس الفريق
-	ShowFOVCircle = false              -- إظهار دائرة بصرية حول الماوس تراعي IgnoreGuiInset
+	LockFOVPixels = 120,
+	MaxTargetDistance = 550,
+	IgnoreTeammates = false
 }
 
-local State = {
-	active = false,
-	startTime = 0,
-	lastEndTime = 0,
-	shootTime = nil,
+local Session = {
+	isEnabled = false,
+	startedAt = 0,
+	lastToggleAt = 0,
+	currentAngularVel = 0,
 	targetPart = nil,
-	targetCharacter = nil,
-	smoothedHand = 0
+	targetCharacter = nil
 }
 
--- ============================================================================
--- 2. المؤشر البصري الاختياري (Optional Cursor-Anchored FOV Visual)
--- ============================================================================
-local fovFrame = nil
-local fovStroke = nil
-
-if Settings.ShowFOVCircle then
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "MouseFOVOverlay"
-	gui.IgnoreGuiInset = true
-	gui.ResetOnSpawn = false
-	gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
-
-	fovFrame = Instance.new("Frame")
-	fovFrame.Size = UDim2.fromOffset(Settings.FOVRadius * 2, Settings.FOVRadius * 2)
-	fovFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-	fovFrame.BackgroundTransparency = 1
-	fovFrame.Parent = gui
-
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(1, 0)
-	corner.Parent = fovFrame
-
-	fovStroke = Instance.new("UIStroke")
-	fovStroke.Thickness = 1.5
-	fovStroke.Color = Color3.fromRGB(255, 255, 255)
-	fovStroke.Transparency = 0.55
-	fovStroke.Parent = fovFrame
+local function resetSession()
+	Session.isEnabled = false
+	Session.startedAt = 0
+	Session.currentAngularVel = 0
+	Session.targetPart = nil
+	Session.targetCharacter = nil
 end
 
-local function setVisualLock(isLocked)
-	if not fovStroke then return end
-	if isLocked then
-		fovStroke.Color = Color3.fromRGB(0, 255, 120)
-		fovStroke.Transparency = 0.2
-	else
-		fovStroke.Color = Color3.fromRGB(255, 255, 255)
-		fovStroke.Transparency = 0.55
-	end
+local function getAimWorldPoint(part)
+	return part.Position + Vector3.new(0, part.Size.Y * Config.HeadCenterOffsetRatio, 0)
 end
 
-local function clearState()
-	if State.active then
-		State.lastEndTime = os.clock()
-	end
-	State.active = false
-	State.startTime = 0
-	State.shootTime = nil
-	State.targetPart = nil
-	State.targetCharacter = nil
-	State.smoothedHand = 0
-	setVisualLock(false)
-end
+local function isTargetVisible(aimPoint, character)
+	local cam = workspace.CurrentCamera
+	if not cam then return false end
 
--- ============================================================================
--- 3. فحص الهدف والرؤية (Target & Raycast Visibility Check)
--- ============================================================================
-local function computeAimWorldPosition(part)
-	local offset = Vector3.new(0, part.Size.Y * Settings.HeadHeightRatio, 0)
-	local aimPos = part.Position + offset
-
-	if Settings.PredictionFactor > 0 then
-		local vel = part.AssemblyLinearVelocity
-		local horizVel = Vector3.new(vel.X, 0, vel.Z)
-		aimPos += horizVel * Settings.PredictionFactor
-	end
-
-	return aimPos
-end
-
-local function hasLineOfSight(aimPos, character)
-	local origin = Camera.CFrame.Position
-	local delta = aimPos - origin
-	if delta.Magnitude <= 0.001 then
+	local origin = cam.CFrame.Position
+	local direction = aimPoint - origin
+	if direction.Magnitude <= 0.001 then
 		return true
 	end
 
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = {LocalPlayer.Character, Camera}
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = {LocalPlayer.Character, cam}
 
-	local hit = workspace:Raycast(origin, delta, params)
-	return hit ~= nil and hit.Instance:IsDescendantOf(character)
+	local result = workspace:Raycast(origin, direction, rayParams)
+	return result ~= nil and result.Instance:IsDescendantOf(character)
 end
 
-local function findBestTargetNearMouse(mousePos)
-	local bestPart = nil
-	local bestChar = nil
-	local bestScreenDist = Settings.FOVRadius
+local function acquireTarget(cursorPos)
+	local cam = workspace.CurrentCamera
+	if not cam then return nil, nil end
 
-	for _, player in ipairs(Players:GetPlayers()) do
-		if player == LocalPlayer then continue end
-		if Settings.TeamCheck and player.Team ~= nil and player.Team == LocalPlayer.Team then continue end
+	local chosenPart = nil
+	local chosenChar = nil
+	local closestDist = Config.LockFOVPixels
 
-		local char = player.Character
-		local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-		local part = char and char:FindFirstChild(Settings.TargetPart)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr == LocalPlayer then continue end
+		if Config.IgnoreTeammates and plr.Team ~= nil and plr.Team == LocalPlayer.Team then continue end
 
-		if humanoid and humanoid.Health > 0 and part then
-			local worldDist = (part.Position - Camera.CFrame.Position).Magnitude
-			if worldDist <= Settings.MaxDistance then
-				local aimPos = computeAimWorldPosition(part)
-				local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
-				if onScreen then
-					local screenDist = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
-					if screenDist < bestScreenDist and hasLineOfSight(aimPos, char) then
-						bestScreenDist = screenDist
-						bestPart = part
-						bestChar = char
+		local char = plr.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local part = char and char:FindFirstChild(Config.TargetPartName)
+
+		if hum and hum.Health > 0 and part and part:IsA("BasePart") then
+			local distWorld = (part.Position - cam.CFrame.Position).Magnitude
+			if distWorld <= Config.MaxTargetDistance then
+				local aimPoint = getAimWorldPoint(part)
+				local screenPt, visibleOnScreen = cam:WorldToViewportPoint(aimPoint)
+				if visibleOnScreen then
+					local screenDist = (Vector2.new(screenPt.X, screenPt.Y) - cursorPos).Magnitude
+					if screenDist <= closestDist and isTargetVisible(aimPoint, char) then
+						closestDist = screenDist
+						chosenPart = part
+						chosenChar = char
 					end
 				end
 			end
 		end
 	end
 
-	return bestPart, bestChar
+	return chosenPart, chosenChar
 end
 
--- ============================================================================
--- 4. استقبال المدخلات وحماية التداخل (Input & Macro Guard)
--- زر p يُضغط خارجياً ولا يملك أي استجابة أو شرط هنا.
--- ============================================================================
+-- حساب الزاوية الموقعة بين الاتجاه الحالي والاتجاه المطلوب حول محور معين
+local function signedAngleBetween(fromVec, toVec, axisVec)
+	local f = fromVec.Unit
+	local t = toVec.Unit
+	local dotVal = math.clamp(f:Dot(t), -1, 1)
+	local angleDeg = math.deg(math.acos(dotVal))
+	local crossVal = f:Cross(t)
+	local sign = crossVal:Dot(axisVec) >= 0 and 1 or -1
+	return angleDeg * sign, angleDeg
+end
+
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
+	if input.KeyCode ~= Config.ToggleKey then return end
 
-	if input.UserInputType == Enum.UserInputType.MouseButton1 then
-		if State.active and not State.shootTime then
-			State.shootTime = os.clock()
-		end
+	local now = os.clock()
+	if (now - Session.lastToggleAt) < Config.ToggleDebounce then
+		return
+	end
+	Session.lastToggleAt = now
+
+	if Session.isEnabled then
+		resetSession()
 		return
 	end
 
-	if input.KeyCode == Settings.ToggleKey then
-		local now = os.clock()
-		if State.active then
-			if (now - State.startTime) >= Settings.RetriggerCooldown then
-				clearState()
-			end
-		else
-			if (now - State.lastEndTime) < Settings.RetriggerCooldown then
-				return
-			end
-
-			local mousePos = UserInputService:GetMouseLocation()
-			local part, char = findBestTargetNearMouse(mousePos)
-			if part then
-				State.active = true
-				State.startTime = now
-				State.shootTime = nil
-				State.targetPart = part
-				State.targetCharacter = char
-				State.smoothedHand = 0
-				setVisualLock(true)
-			end
-		end
+	local cursorPos = UserInputService:GetMouseLocation()
+	local part, char = acquireTarget(cursorPos)
+	if part and char then
+		Session.isEnabled = true
+		Session.startedAt = now
+		Session.currentAngularVel = 0
+		Session.targetPart = part
+		Session.targetCharacter = char
 	end
 end)
 
--- ============================================================================
--- 5. حساب السحب الموحّد وتحديث الكاميرا (Unified Assist & Camera Update)
--- ============================================================================
-local function computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
-	local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
-	if not onScreen then
-		return nil
+RunService:BindToRenderStep("CleanNaturalHeadAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	if not Session.isEnabled then
+		return
 	end
 
-	local target2D = Vector2.new(screenPos.X, screenPos.Y)
-	local delta2D = target2D - mousePos
-	local dist2D = delta2D.Magnitude
-
-	if dist2D <= Settings.SoftDeadzone then
-		return 0
-	end
-
-	local mouseDelta = UserInputService:GetMouseDelta()
-	local moveSpeed = mouseDelta.Magnitude
-	local cappedSpeed = math.min(moveSpeed, Settings.MaxHandMove)
-
-	local targetHand = 0
-	if moveSpeed >= Settings.MinMouseMove and dist2D > 0.001 then
-		local moveDir = mouseDelta / moveSpeed
-		local aimDir = delta2D / dist2D
-		local alignment = math.clamp(moveDir:Dot(aimDir), 0, 1)
-		local dirWeight = (1 - Settings.DirectionalAssistWeight) + (alignment * Settings.DirectionalAssistWeight)
-		targetHand = ((cappedSpeed * Settings.AssistStrength) / math.max(dist2D, 14)) * dirWeight
-	end
-
-	local smoothFactor = math.clamp(Settings.HandSmoothness * 60 * dt, 0, 1)
-	State.smoothedHand += (targetHand - State.smoothedHand) * smoothFactor
-
-	local comfortScale = 1
-	if dist2D < Settings.ComfortRadius then
-		local ratio = math.clamp(dist2D / math.max(Settings.ComfortRadius, 1), 0, 1)
-		comfortScale = Settings.ComfortFactor + ((1 - Settings.ComfortFactor) * ratio)
-	end
-
-	local proximity = math.clamp(1 - (dist2D / math.max(Settings.FOVRadius, 1)), 0, 1)
-	local magnet = (proximity ^ 1.5) * Settings.CloseRangeMagnet
-
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.5, 1)
-	local base = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local hand = State.smoothedHand * math.max(comfortScale, 0.75)
-
-	local postShotBoost = 1
-	if State.shootTime and Settings.FollowWindowAfterShot > 0 then
-		local sinceShot = now - State.shootTime
-		if sinceShot >= 0 and sinceShot <= Settings.FollowWindowAfterShot then
-			postShotBoost = Settings.PostShotBoostMultiplier
-		end
-	end
-
-	return math.clamp((((base + hand + (magnet * comfortScale)) * ramp) * postShotBoost), 0, Settings.MaxTotalAlpha)
-end
-
-RunService:BindToRenderStep("RefactoredHandAimAssist", Enum.RenderPriority.Camera.Value + 1, function(dt)
-	local mousePos = UserInputService:GetMouseLocation()
-	if fovFrame then
-		fovFrame.Position = UDim2.fromOffset(mousePos.X, mousePos.Y)
-	end
-
-	if not State.active then
+	local cam = workspace.CurrentCamera
+	if not cam then
+		resetSession()
 		return
 	end
 
 	local now = os.clock()
-	local elapsed = now - State.startTime
-
-	if elapsed >= Settings.MaxDuration then
-		clearState()
+	if (now - Session.startedAt) >= Config.MaxActiveDuration then
+		resetSession()
 		return
 	end
 
-	if Settings.RequireShootToPull and not State.shootTime and elapsed >= Settings.NoShootGraceWindow then
-		clearState()
+	local char = Session.targetCharacter
+	local part = Session.targetPart
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	if not char or not part or not part.Parent or not hum or hum.Health <= 0 then
+		resetSession()
 		return
 	end
 
-	if Settings.StopOnShoot and State.shootTime and (now - State.shootTime) >= 0.04 then
-		clearState()
+	local aimPoint = getAimWorldPoint(part)
+	if not isTargetVisible(aimPoint, char) then
+		resetSession()
 		return
 	end
 
-	local humanoid = State.targetCharacter and State.targetCharacter:FindFirstChildOfClass("Humanoid")
-	if not State.targetPart or not State.targetPart.Parent or not humanoid or humanoid.Health <= 0 then
-		clearState()
+	local camPos = cam.CFrame.Position
+	local desiredLook = aimPoint - camPos
+	if desiredLook.Magnitude <= 0.001 then
+		return
+	end
+	desiredLook = desiredLook.Unit
+
+	local currentLook = cam.CFrame.LookVector
+	local totalAngleDeg = math.deg(math.acos(math.clamp(currentLook:Dot(desiredLook), -1, 1)))
+
+	if totalAngleDeg <= Config.DeadzoneDegrees then
+		Session.currentAngularVel = 0
 		return
 	end
 
-	local aimPos = computeAimWorldPosition(State.targetPart)
-	if not hasLineOfSight(aimPos, State.targetCharacter) then
-		clearState()
-		return
+	local safeDt = math.min(dt, 0.05)
+
+	-- تحريك أفقي حول المحور العلوي للعالم لتجنب دوران الكاميرا المائل والاهتزاز العمودي العنيف
+	local horizFrom = Vector3.new(currentLook.X, 0, currentLook.Z)
+	local horizTo = Vector3.new(desiredLook.X, 0, desiredLook.Z)
+
+	local updatedCFrame = cam.CFrame
+
+	if horizFrom.Magnitude > 0.0001 and horizTo.Magnitude > 0.0001 then
+		local signedYaw, _ = signedAngleBetween(horizFrom, horizTo, Vector3.yAxis)
+		local mouseDelta = UserInputService:GetMouseDelta()
+		local handBias = math.clamp(-mouseDelta.X * Config.MouseInfluenceWeight, -12, 12)
+
+		local desiredYawSpeed = math.clamp((signedYaw / math.max(safeDt, 0.001)) * 0.45 + handBias, -Config.MaxAngularSpeedDegPerSec, Config.MaxAngularSpeedDegPerSec)
+		local blend = 1 - math.exp(-Config.SmoothnessResponsiveness * safeDt)
+		Session.currentAngularVel += (desiredYawSpeed - Session.currentAngularVel) * blend
+
+		local stepYawDeg = Session.currentAngularVel * safeDt
+		if math.abs(stepYawDeg) > math.abs(signedYaw) then
+			stepYawDeg = signedYaw
+			Session.currentAngularVel = 0
+		end
+
+		updatedCFrame = CFrame.new(camPos) * CFrame.fromAxisAngle(Vector3.yAxis, math.rad(stepYawDeg)) * updatedCFrame.Rotation
 	end
 
-	local alpha = computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
-	if alpha == nil then
-		clearState()
-		return
+	-- تعديل ارتفاع ناعم ومحدود نحو مستوى الرأس دون قفزات
+	local currentPitch = math.asin(math.clamp(updatedCFrame.LookVector.Y, -1, 1))
+	local targetPitch = math.asin(math.clamp(desiredLook.Y, -1, 1))
+	local pitchDiffDeg = math.deg(targetPitch - currentPitch)
+
+	if math.abs(pitchDiffDeg) > Config.DeadzoneDegrees then
+		local maxPitchStep = Config.MaxAngularSpeedDegPerSec * 0.55 * safeDt
+		local pitchBlend = 1 - math.exp(-Config.SmoothnessResponsiveness * 0.8 * safeDt)
+		local pitchStepDeg = math.clamp(pitchDiffDeg * pitchBlend, -maxPitchStep, maxPitchStep)
+
+		local rightAxis = updatedCFrame.RightVector
+		updatedCFrame = CFrame.new(camPos) * CFrame.fromAxisAngle(rightAxis, math.rad(pitchStepDeg)) * updatedCFrame.Rotation
 	end
 
-	if alpha > 0 then
-		local desiredCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
-		Camera.CFrame = Camera.CFrame:Lerp(desiredCFrame, alpha)
-	end
+	cam.CFrame = updatedCFrame
 end)
