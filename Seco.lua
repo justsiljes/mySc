@@ -9,47 +9,47 @@ local Camera = workspace.CurrentCamera
 -- 1. الإعدادات وحالة الجلسة (Settings & State Gate)
 -- مرجع إعدادات اللاعب: DPI 250 | Roblox Sensitivity 1.67 | Sens Multiplier 0.17
 -- مرجع FOV الخارجي: 84 (لا يتم تعديل Camera.FieldOfView داخل هذا السكربت)
--- تسلسل الماكرو المرجعي: p(21ms p / 1ms r) -> rc(10ms p / 10ms r) -> k(15ms p / 1ms r) -> lc(10ms p / 10ms r) -> rc(10ms p / 10ms r) -> p(10ms p / 1ms r)
 -- ملاحظة: ضغط زر p موجود خارجياً ولا يؤدي أي وظيفة أو شرط أو تأثير داخل هذا السكربت.
 -- ============================================================================
 local Settings = {
+	-- إعدادات التبديل والتصويب
 	ToggleKey = Enum.KeyCode.K,        -- زر التبديل (تشغيل / إيقاف)
 	MaxDuration = 0.20,                -- إيقاف تلقائي بعد 0.2 ثانية إذا لم يتم إطفاؤه مسبقاً
-	FollowWindowAfterShot = 0.09,      -- متابعة قصيرة بعد الإطلاق لتقليل التأخر عند حركة الخصم
-	PostShotBoostMultiplier = 1.14,    -- دعم خفيف بعد الإطلاق لمواكبة حركة الخصم
+	FollowWindowAfterShot = 0.08,      -- متابعة قصيرة وهادئة بعد الإطلاق
+	PostShotBoostMultiplier = 1.05,    -- دعم خفيف جداً دون تغيير شكل الحركة
 	RetriggerCooldown = 0.07,          -- منع التداخل اللحظي السريع عند التبديل
-	RequireShootToPull = false,        -- السماح بالاستمرار بمجرد التفعيل دون اشتراط ضغطة إطلاق مسبقة
+	RequireShootToPull = false,        -- استمرار السحب بمجرد التفعيل حتى 0.2s أو الإيقاف اليدوي
 	NoShootGraceWindow = 0.20,         -- متوافق مع مدة التفعيل الكاملة 0.2 ثانية
-	StopOnShoot = false,               -- الاستمرار طوال مدة التفعيل حتى 0.2 ثانية أو الإيقاف اليدوي
+	StopOnShoot = false,               -- عدم الإيقاف الفوري عند الإطلاق
 
-	-- موازنة سرعة اللحاق وتقليل التأخر عن موقع الخصم الحالي
-	BaseAssist = 0.15,                 -- سحب أساسي أسرع قليلاً لملاحقة حركة الخصم قبل الإطلاق
-	AssistStrength = 1.25,             -- استجابة أوضح مع حركة اليد
-	CloseRangeMagnet = 0.025,          -- تثبيت خفيف جداً لتجنب السحب القسري أو الاهتزاز
-	RampUpTime = 0.008,                -- وصول أسرع للاستجابة الفعالة عند بدء التتبع
-	MinMouseMove = 0.02,               -- التقاط الحركات الدقيقة على حساسية منخفضة
-	MaxHandMove = 11.5,                -- كبح طفرات اليد لمنع الهزات أو تجاوز الهدف
-	HandSmoothness = 0.68,             -- تنعيم أسرع لتقليل التأخر خلف الخصم المتحرك
-	SoftDeadzone = 0.45,               -- منطقة توقف ضيقة لمتابعة أدق عند تحرك الرأس
-	ComfortRadius = 8,                 -- نطاق راحة مضبوط حول مركز الرأس
-	ComfortFactor = 0.80,              -- إبقاء التوجيه متماسكاً قرب منتصف الرأس
-	DirectionalAssistWeight = 0.35,    -- موازنة اتجاه حركة اليد مع السحب لتبدو الحركة طبيعية
-	MaxTotalAlpha = 0.72,              -- سقف سحب مضبوط يواكب حركة الخصم دون قفزات مفرطة
+	BaseAssist = 0.125,                -- سحب أساسي متوازن ومريح للعين
+	AssistStrength = 1.15,             -- استجابة منسجمة مع حركة اليد
+	CloseRangeMagnet = 0.02,           -- تثبيت خفيف جداً لتجنب الشد القسري
+	RampUpTime = 0.015,                -- تدرج بداية ناعم ومستقر
+	MinMouseMove = 0.025,              -- التقاط الحركات الدقيقة على حساسية منخفضة
+	MaxHandMove = 10.5,                -- كبح طفرات اليد لمنع القفزات والهزات
+	HandSmoothness = 0.52,             -- تنعيم متوازن يبقي المظهر طبيعياً وسلساً
+	SoftDeadzone = 0.85,               -- منطقة توقف ناعمة تمنع التذبذب قرب الرأس
+	ComfortRadius = 10,                -- نطاق راحة حول الرأس للحفاظ على سلاسة الحركة
+	ComfortFactor = 0.72,              -- موازنة لطيفة قرب الرأس
+	DirectionalAssistWeight = 0.42,    -- موازنة اتجاه حركة اليد مع السحب
+	MaxTotalAlpha = 0.58,              -- سقف سحب منضبط يحافظ على الشكل الطبيعي
 
-	-- حالة البراشوت / الإطلاق من الأعلى نحو هدف على الأرض
-	ParachuteHeightDiffThreshold = 14, -- فارق ارتفاع تقريبي يشير لكونك أعلى من الهدف (مثل البراشوت)
-	ParachuteGroundLead = 0.012,       -- تعويض خفيف جداً ومضبوط لحركة الهدف على الأرض
+	HeadHeightRatio = 0.14,            -- قريب من منتصف الرأس لتوجيه متوازن وطبيعي
+	PredictionFactor = 0.0,            -- 0 لتفادي التنبؤ غير الدقيق وضياع الطلقات
 
-	-- نقطة الإصابة والتنبؤ الخفيف المنضبط
-	HeadHeightRatio = 0.05,            -- قريب جداً من منتصف الرأس لتفادي الخروج عنه
-	PredictionFactor = 0.010,          -- توقع خفيف جداً لتقليل التأخر عند حركة الخصم
-
-	-- البحث والرؤية
-	FOVRadius = 130,                   -- نصف قطر الالتقاط حول موقع الماوس الفعلي
-	MaxDistance = 600,                 -- أقصى مسافة للهدف
+	FOVRadius = 115,                   -- نصف قطر الالتقاط حول موقع الماوس الفعلي
+	MaxDistance = 552,                 -- أقصى مسافة للهدف
 	TargetPart = "Head",               -- الجزء المستهدف
 	TeamCheck = false,                 -- تجاهل لاعبي نفس الفريق
-	ShowFOVCircle = false              -- إظهار دائرة بصرية حول الماوس تراعي IgnoreGuiInset
+	ShowFOVCircle = false,             -- إظهار دائرة بصرية حول الماوس تراعي IgnoreGuiInset
+
+	-- إعدادات تنعيم الاهتزازات (Anti-Jitter)
+	AntiJitterEnabled = true,
+	BaseSmooth = 26,                   -- تنعيم أقوى للاهتزازات الدقيقة (أقل = أنعم)
+	FastSmooth = 140,                  -- استجابة شبه فورية للّف السريع
+	JitterThreshold = 4,               -- حد الزاوية بالدرجات للفصل بين الارتعاش والدوران المقصود
+	FirstPersonDist = 0.75
 }
 
 local State = {
@@ -61,6 +61,10 @@ local State = {
 	targetCharacter = nil,
 	smoothedHand = 0
 }
+
+local realCFrame = nil
+local smoothedRotation = nil
+local lastCameraType = nil
 
 -- ============================================================================
 -- 2. المؤشر البصري الاختياري (Optional Cursor-Anchored FOV Visual)
@@ -116,25 +120,47 @@ local function clearState()
 	setVisualLock(false)
 end
 
--- ============================================================================
--- 3. فحص الهدف والرؤية (Target & Raycast Visibility Check)
--- ============================================================================
-local function isFromElevatedOrParachute(aimPos)
-	local camPos = Camera.CFrame.Position
-	local heightDiff = camPos.Y - aimPos.Y
-	if heightDiff < Settings.ParachuteHeightDiffThreshold then
+local function isPlayerAlive()
+	local character = LocalPlayer.Character
+	if not character then
 		return false
 	end
 
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if hum and (hum.FloorMaterial == Enum.Material.Air or hum:GetState() == Enum.HumanoidStateType.Freefall) then
-		return true
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return false
 	end
 
-	return heightDiff >= (Settings.ParachuteHeightDiffThreshold + 12)
+	if humanoid.Health <= 0 or humanoid:GetState() == Enum.HumanoidStateType.Dead then
+		return false
+	end
+
+	return true
 end
 
+local function resetSmoothingState()
+	realCFrame = nil
+	smoothedRotation = nil
+end
+
+local function hookCharacter(character)
+	resetSmoothingState()
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	if humanoid then
+		humanoid.Died:Connect(function()
+			resetSmoothingState()
+		end)
+	end
+end
+
+if LocalPlayer.Character then
+	hookCharacter(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(hookCharacter)
+
+-- ============================================================================
+-- 3. فحص الهدف والرؤية (Target & Raycast Visibility Check)
+-- ============================================================================
 local function computeAimWorldPosition(part)
 	local offset = Vector3.new(0, part.Size.Y * Settings.HeadHeightRatio, 0)
 	local aimPos = part.Position + offset
@@ -143,12 +169,6 @@ local function computeAimWorldPosition(part)
 		local vel = part.AssemblyLinearVelocity
 		local horizVel = Vector3.new(vel.X, 0, vel.Z)
 		aimPos += horizVel * Settings.PredictionFactor
-	end
-
-	if isFromElevatedOrParachute(aimPos) and Settings.ParachuteGroundLead > 0 then
-		local vel = part.AssemblyLinearVelocity
-		local groundVel = Vector3.new(vel.X, 0, vel.Z)
-		aimPos += groundVel * Settings.ParachuteGroundLead
 	end
 
 	return aimPos
@@ -243,7 +263,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 end)
 
 -- ============================================================================
--- 5. حساب السحب الموحّد وتحديث الكاميرا (Unified Assist & Camera Update)
+-- 5. حساب السحب الموحّد وتحديث الكاميرا مع التنعيم المنظّم
 -- ============================================================================
 local function computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
 	local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
@@ -269,7 +289,7 @@ local function computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
 		local aimDir = delta2D / dist2D
 		local alignment = math.clamp(moveDir:Dot(aimDir), 0, 1)
 		local dirWeight = (1 - Settings.DirectionalAssistWeight) + (alignment * Settings.DirectionalAssistWeight)
-		targetHand = ((cappedSpeed * Settings.AssistStrength) / math.max(dist2D, 12)) * dirWeight
+		targetHand = ((cappedSpeed * Settings.AssistStrength) / math.max(dist2D, 13)) * dirWeight
 	end
 
 	local smoothFactor = math.clamp(Settings.HandSmoothness * 60 * dt, 0, 1)
@@ -284,9 +304,9 @@ local function computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
 	local proximity = math.clamp(1 - (dist2D / math.max(Settings.FOVRadius, 1)), 0, 1)
 	local magnet = (proximity ^ 1.5) * Settings.CloseRangeMagnet
 
-	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.65, 1)
+	local ramp = math.clamp(elapsed / math.max(Settings.RampUpTime, 0.001), 0.55, 1)
 	local base = (1 - math.exp(-Settings.BaseAssist * 60 * dt)) * comfortScale
-	local hand = State.smoothedHand * math.max(comfortScale, 0.80)
+	local hand = State.smoothedHand * math.max(comfortScale, 0.78)
 
 	local postShotBoost = 1
 	if State.shootTime and Settings.FollowWindowAfterShot > 0 then
@@ -299,7 +319,31 @@ local function computeAssistAlpha(dt, elapsed, now, mousePos, aimPos)
 	return math.clamp((((base + hand + (magnet * comfortScale)) * ramp) * postShotBoost), 0, Settings.MaxTotalAlpha)
 end
 
-RunService:BindToRenderStep("RefactoredHandAimAssist", Enum.RenderPriority.Camera.Value + 1, function(dt)
+-- 1. إعادة الزاوية الحقيقية قبل حساب كاميرا روبلوكس
+RunService:BindToRenderStep("Merged_AntiJitter_Restore", Enum.RenderPriority.Camera.Value - 1, function()
+	local camera = workspace.CurrentCamera
+	if not Settings.AntiJitterEnabled or not camera or not realCFrame then
+		return
+	end
+
+	if not isPlayerAlive() or camera.CameraType == Enum.CameraType.Scriptable then
+		resetSmoothingState()
+		return
+	end
+
+	local dist = (camera.CFrame.Position - camera.Focus.Position).Magnitude
+	if dist < Settings.FirstPersonDist then
+		camera.CFrame = CFrame.new(camera.CFrame.Position) * realCFrame.Rotation
+	else
+		camera.CFrame = CFrame.new(camera.Focus.Position) * realCFrame.Rotation * CFrame.new(0, 0, dist)
+	end
+end)
+
+-- 2. تطبيق سحب التصويب بعد الكاميرا
+RunService:BindToRenderStep("Merged_AimAssist_Apply", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+
 	local mousePos = UserInputService:GetMouseLocation()
 	if fovFrame then
 		fovFrame.Position = UDim2.fromOffset(mousePos.X, mousePos.Y)
@@ -346,7 +390,54 @@ RunService:BindToRenderStep("RefactoredHandAimAssist", Enum.RenderPriority.Camer
 	end
 
 	if alpha > 0 then
-		local desiredCFrame = CFrame.lookAt(Camera.CFrame.Position, aimPos)
-		Camera.CFrame = Camera.CFrame:Lerp(desiredCFrame, alpha)
+		local desiredCFrame = CFrame.lookAt(camera.CFrame.Position, aimPos)
+		camera.CFrame = camera.CFrame:Lerp(desiredCFrame, alpha)
+	end
+end)
+
+-- 3. تطبيق التنعيم الذكي بعد سحب التصويب لمنع الهزات الدقيقة
+RunService:BindToRenderStep("Merged_AntiJitter_Apply", Enum.RenderPriority.Camera.Value + 2, function(dt)
+	local camera = workspace.CurrentCamera
+	if not Settings.AntiJitterEnabled or not camera then
+		return
+	end
+
+	if not isPlayerAlive() or camera.CameraType == Enum.CameraType.Scriptable then
+		resetSmoothingState()
+		lastCameraType = camera.CameraType
+		return
+	end
+
+	if lastCameraType ~= camera.CameraType then
+		lastCameraType = camera.CameraType
+		realCFrame = camera.CFrame
+		smoothedRotation = realCFrame.Rotation
+		return
+	end
+
+	realCFrame = camera.CFrame
+
+	if not smoothedRotation then
+		smoothedRotation = realCFrame.Rotation
+		return
+	end
+
+	local safeDt = math.min(dt, 0.05)
+	local dot = math.clamp(smoothedRotation.LookVector:Dot(realCFrame.LookVector), -1, 1)
+	local angleDeg = math.deg(math.acos(dot))
+
+	local rawT = math.clamp(angleDeg / Settings.JitterThreshold, 0, 1)
+	local smoothT = rawT * rawT * (3 - 2 * rawT)
+
+	local currentSpeed = Settings.BaseSmooth + (Settings.FastSmooth - Settings.BaseSmooth) * smoothT
+	local alpha = 1 - math.exp(-currentSpeed * safeDt)
+
+	smoothedRotation = smoothedRotation:Lerp(realCFrame.Rotation, alpha)
+
+	local dist = (realCFrame.Position - camera.Focus.Position).Magnitude
+	if dist < Settings.FirstPersonDist then
+		camera.CFrame = CFrame.new(camera.CFrame.Position) * smoothedRotation
+	else
+		camera.CFrame = CFrame.new(camera.Focus.Position) * smoothedRotation * CFrame.new(0, 0, dist)
 	end
 end)
