@@ -1,7 +1,7 @@
 --!strict
 --[[
 ================================================================================
-  AimAssist  —  SINGLE FILE (two labeled blocks, zero RemoteEvents)
+  AimAssist  —  SINGLE FILE (two labeled blocks, zero RemoteEvents, NO GUI)
 ================================================================================
   BLOCK A  →  LocalScript in StarterPlayer > StarterPlayerScripts
   BLOCK B  →  normal Script in ServerScriptService
@@ -31,10 +31,8 @@ local localPlayer = Players.LocalPlayer
 local CONFIG = {
 	TargetFolderName = "Targets",
 
-	-- Visible FOV ring / selection (pixels around screen center)
-	ShowFovRing     = false,
+	-- Selection cone (pixels measured from screen center; logic only, no drawn UI)
 	FOVRadiusPx      = 130,
-	RingColor        = Color3.fromRGB(255, 255, 255),
 
 	-- Range
 	MaxDistance      = 565,        -- studs
@@ -71,7 +69,6 @@ local CONFIG = {
 	ReservedKey      = Enum.KeyCode.P, -- intentionally unused
 
 	RequireLineOfSight = true,
-	ShowGuiToggle      = true,
 }
 -- ====================================================================
 
@@ -203,38 +200,6 @@ local function chooseTarget(camera: Camera)
 	if bestModel and bestPart then lockTarget(bestModel, bestPart) end
 end
 
--- ------------------------- FOV ring UI -------------------------
-
-local ring: Frame? = nil
-
-do
-	local playerGui = localPlayer:WaitForChild("PlayerGui")
-	local ringGui = Instance.new("ScreenGui")
-	ringGui.Name = "AimAssist_FOVRing"
-	ringGui.ResetOnSpawn = false
-	ringGui.IgnoreGuiInset = true
-
-	ring = Instance.new("Frame")
-	ring.Name = "Ring"
-	ring.AnchorPoint = Vector2.new(0.5, 0.5)
-	ring.Position = UDim2.fromScale(0.5, 0.5)
-	ring.BackgroundTransparency = 1
-	ring.BorderSizePixel = 0
-
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0.5, 0)
-	corner.Parent = ring
-
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = CONFIG.RingColor
-	stroke.Thickness = 1.5
-	stroke.Transparency = 0.35
-	stroke.Parent = ring
-
-	ring.Parent = ringGui
-	ringGui.Parent = playerGui
-end
-
 -- ------------------------- camera update -------------------------
 
 local function onRenderStep(dt: number)
@@ -265,16 +230,7 @@ local function onRenderStep(dt: number)
 		if not currentTarget then chooseTarget(camera) end
 	end
 
-	if strength <= 0.001 then
-		if ring then ring.Visible = false end
-		return
-	end
-	if ring then
-		ring.Visible = CONFIG.ShowFovRing
-		ring.Size = UDim2.fromOffset(CONFIG.FOVRadiusPx * 2, CONFIG.FOVRadiusPx * 2)
-	end
-
-	if not lockedPart then return end
+	if strength <= 0.001 or not lockedPart then return end
 
 	-- 3) Prediction using RELATIVE velocity (target motion minus your strafe motion).
 	local nowPos = lockedPart.Position
@@ -359,33 +315,6 @@ UserInputService.InputEnded:Connect(function(input: InputObject)
 		firing = false
 	end
 end)
-
-if CONFIG.ShowGuiToggle then
-	local playerGui = localPlayer:WaitForChild("PlayerGui")
-	local gui = Instance.new("ScreenGui")
-	gui.Name         = "AimAssist_ToggleButton"
-	gui.ResetOnSpawn = false
-
-	local button = Instance.new("TextButton")
-	button.Size             = UDim2.fromOffset(140, 36)
-	button.Position         = UDim2.new(0, 12, 0, 120)
-	button.BackgroundColor3 = Color3.fromRGB(35, 35, 40)
-	button.TextColor3       = Color3.new(1, 1, 1)
-	button.TextSize         = 14
-	button.Font             = Enum.Font.Gotham
-	button.BorderSizePixel  = 0
-	button.Text             = "Assist: OFF"
-	button.Parent           = gui
-	gui.Parent               = playerGui
-
-	button.MouseButton1Click:Connect(function()
-		setEnabled(not enabled)
-	end)
-
-	RunService.RenderStepped:Connect(function()
-		button.Text = enabled and "Assist: ON" or "Assist: OFF"
-	end)
-end
 
 RunService:BindToRenderStep("AimAssist_Main", Enum.RenderPriority.Camera.Value + 1, onRenderStep)
 
