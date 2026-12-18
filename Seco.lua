@@ -1,7 +1,7 @@
 -- إعدادات الايم بوت المخفي (Legit Settings)
 local Settings = {
     Enabled = true,
-    TeamCheck = true,
+    TeamCheck = false,
     TargetPart = "Head", -- رأس الخصم (أو UpperTorso للجسم)
     Smoothness = 0.9, -- كل ما زاد الرقم صار الايم أبطأ وأخفى
     MaxDistance = 130 -- المسافة القصوى اللي يلقط فيها الأعداء
