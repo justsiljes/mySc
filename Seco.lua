@@ -7,38 +7,31 @@ local Workspace = game:GetService("Workspace")
 local player = Players.LocalPlayer
 
 -- =========================
--- إعدادات التتبع أثناء الحركة
+-- الإعدادات
 -- =========================
 local MAX_DISTANCE = 600
 local FOV_RADIUS_PIXELS = 150
-local TRACKING_SPEED = 55           -- سرعة عالية لتثبيت الرأس أثناء الحركة والركض
+local TRACKING_SPEED = 42           -- موازنة بين الدقة ومنع ضياع الطلقات والحركة الطبيعية
 local IGNORE_TEAMMATES = false
 local TARGET_PART_NAME = "Head"
-local HEAD_Y_OFFSET = 0.22
+local HEAD_Y_OFFSET = 0.18
 
--- =========================
 -- معايرة الحساسية و DPI و Raw Accel
--- =========================
 local MOUSE_DPI = 250
 local REFERENCE_DPI = 800
 local ROBLOX_SENSITIVITY = 1.67
 local RAW_ACCEL_MULTIPLIER = 0.17
 
--- =========================
--- منع الهزة وتأخر الاستجابة
--- =========================
-local SNAP_ANGLE_DEG = 12
+-- منع الهزة والحفاظ على السلاسة الطبيعية
+local JITTER_DEADZONE_DEG = 0.35    -- تجاهل الاهتزازات الدقيقة جداً التي تشوه المنظر
+local SNAP_ANGLE_DEG = 10
 local MAX_DT = 0.05
 
--- =========================
 -- الأزرار
--- =========================
 local TOGGLE_KEY = Enum.KeyCode.K
 local RESERVED_NOOP_KEY = Enum.KeyCode.P -- مسجل بدون أي وظيفة
 
--- =========================
 -- الحالة
--- =========================
 local isTrackingEnabled = false
 local smoothedLook: Vector3? = nil
 
@@ -74,7 +67,7 @@ end
 local function getSensitivityFactor(): number
 	local dpiRatio = MOUSE_DPI / REFERENCE_DPI
 	local rawFactor = dpiRatio * ROBLOX_SENSITIVITY * RAW_ACCEL_MULTIPLIER
-	return math.clamp(rawFactor * 3.5, 0.8, 2.4)
+	return math.clamp(rawFactor * 3.2, 0.75, 2.0)
 end
 
 local function hasLineOfSight(origin: Vector3, targetPos: Vector3, targetCharacter: Model): boolean
@@ -168,8 +161,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessedEv
 	end
 end)
 
--- استخدام Camera.Value + 2 لضمان التنفيذ بعد تحديث الكاميرا لحركة اللاعب في نفس الفريم
-RunService:BindToRenderStep("MoveAndTrackAim", Enum.RenderPriority.Camera.Value + 2, function(dt: number)
+RunService:BindToRenderStep("CleanNaturalTargetAim", Enum.RenderPriority.Camera.Value + 2, function(dt: number)
 	local camera = getCamera()
 	if not camera or not isTrackingEnabled then
 		smoothedLook = nil
@@ -189,10 +181,16 @@ RunService:BindToRenderStep("MoveAndTrackAim", Enum.RenderPriority.Camera.Value 
 	local dot = math.clamp(currentLook:Dot(desiredLook), -1, 1)
 	local angleDeg = math.deg(math.acos(dot))
 
+	-- تجاهل الفروقات الدقيقة جداً للحفاظ على مظهر طبيعي مستقر
+	if angleDeg <= JITTER_DEADZONE_DEG then
+		camera.CFrame = CFrame.lookAt(camPos, camPos + currentLook)
+		return
+	end
+
 	local safeDt = math.min(dt, MAX_DT)
 	local speedMultiplier = getSensitivityFactor()
 	if angleDeg > SNAP_ANGLE_DEG then
-		speedMultiplier *= 2.4
+		speedMultiplier *= 2.0
 	end
 
 	local alpha = math.clamp(1 - math.exp(-TRACKING_SPEED * speedMultiplier * safeDt), 0, 1)
