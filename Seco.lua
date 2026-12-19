@@ -1,486 +1,283 @@
 --!strict
---[[
-================================================================================
-  AimAssist  —  SINGLE FILE (two labeled blocks, zero RemoteEvents, NO GUI)
-================================================================================
-  BLOCK A  →  LocalScript in StarterPlayer > StarterPlayerScripts
-  BLOCK B  →  normal Script in ServerScriptService
-
-  Compatible with an external AntiJitter smoother:
-    AntiJitter_Restore  runs at Camera - 1
-    THIS ASSIST         runs at Camera + 1   (rotation-only write)
-    AntiJitter_Apply    runs at Camera + 2
-
-  Keys: K = toggle ON/OFF ; P = reserved (no function)
-================================================================================
-]]
-
-
---##############################################################################
---#  BLOCK A  —  LOCALSCRIPT  (client: StarterPlayerScripts)                  #
---##############################################################################
-
-local Players          = game:GetService("Players")
-local RunService       = game:GetService("RunService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local Workspace        = game:GetService("Workspace")
+local Workspace = game:GetService("Workspace")
 
-local localPlayer = Players.LocalPlayer
+local player = Players.LocalPlayer
 
--- ============================== CONFIG ==============================
-local CONFIG = {
-	TargetFolderName = "Targets",
+-- =========================
+-- الإعدادات العامة والتتبع
+-- =========================
+local MAX_DISTANCE = 600
+local FOV_RADIUS_PIXELS = 135
+local BASE_SMOOTHNESS = 12
+local IGNORE_TEAMMATES = false
+local TARGET_PART_NAME = "Head" -- يمكنك تغييرها إلى "HumanoidRootPart" أو "UpperTorso"
 
-	-- Selection cone (pixels measured from screen center; logic only, no drawn UI)
-	FOVRadiusPx      = 130,
+-- =========================
+-- معايرة الحساسية و DPI و Raw Accel
+-- =========================
+local MOUSE_DPI = 250
+local REFERENCE_DPI = 800
+local ROBLOX_SENSITIVITY = 1.67
+local RAW_ACCEL_MULTIPLIER = 0.17
 
-	-- Range
-	MaxDistance      = 565,        -- studs
+-- =========================
+-- إعدادات التنعيم الطبيعي (Anti-Jitter / Slerp)
+-- =========================
+local JITTER_BASE_SMOOTH = 18
+local JITTER_FAST_SMOOTH = 220
+local JITTER_THRESHOLD_DEG = 4
+local MAX_LAG_DEGREES = 12
+local POSITION_RESET_STUDS = 8
+local FIRST_PERSON_DIST = 0.75
+local MAX_DT = 0.05
 
-	-- Motion prediction (medium / long fights while you strafe)
-	EnablePrediction = true,
-	ProjectileSpeed  = 180,        -- studs/second; pure hitscan -> set 10000
-	MaxLeadTime      = 0.45,
-	MaxLeadStuds     = 10,
-	HeadBiasY        = 0.15,       -- upward bias toward Head center (avoids Neck shots)
+-- =========================
+-- الأزرار
+-- =========================
+local TOGGLE_KEY = Enum.KeyCode.K
+local RESERVED_NOOP_KEY = Enum.KeyCode.P -- مسجل بدون أي وظيفة
 
-	-- Rotation feel: fast for real turns, smooth for tiny corrections
-	BaseSpeed        = 9,           -- small-angle smoothing (anti-jitter)
-	FastSpeed        = 95,          -- large-angle response (fights / tracking)
-	JitterThresholdDeg = 5,         -- angle where the curve reaches FastSpeed
-	AssistStrength   = 0.8,
-	BlendDegPerSec   = 720,         -- الدمج: hard cap on correction speed (degrees/second)
-	PointSmooth      = 6.5,         -- low-pass filter on the aim point
-	AttackTime       = 0.10,
-	ReleaseTime      = 0.06,
-	DeadzoneDegrees  = 0.6,
-	SwitchHysteresis = 1.35,        -- candidate must be ~26% better before the lock switches
-
-	-- Fire behavior: keep assisting while shooting instead of fully dropping
-	PauseWhileFiring = true,
-	FireAssistScale  = 0.9,
-
-	-- Parts
-	LockPartName     = "Head",
-	FallbackPartName = "HumanoidRootPart",
-
-	-- Input
-	ToggleKey        = Enum.KeyCode.K,
-	ReservedKey      = Enum.KeyCode.P, -- intentionally unused
-
-	RequireLineOfSight = true,
-}
--- ====================================================================
-
-local enabled       = false
-local firing        = false
-local currentTarget: Model? = nil
-local lockedPart: BasePart? = nil
-local smoothedPoint: Vector3? = nil
-local prevPartPos: Vector3? = nil
-local velSmooth     = Vector3.zero
-local graceTimer    = 0
-local strength      = 0
-
--- ------------------------- helpers -------------------------
+-- =========================
+-- الحالة الداخلية
+-- =========================
+local isTrackingEnabled = false
+local smoothedRotation: CFrame? = nil
+local lastCameraType: Enum.CameraType? = nil
+local lastAppliedPos: Vector3? = nil
 
 local function getCamera(): Camera?
 	return Workspace.CurrentCamera
 end
 
-local function getAimPart(model: Model): BasePart?
-	local direct = model:FindFirstChild(CONFIG.LockPartName)
-	if direct and direct:IsA("BasePart") then return direct end
-	if model.PrimaryPart then return model.PrimaryPart end
-	local root = model:FindFirstChild(CONFIG.FallbackPartName)
-	if root and root:IsA("BasePart") then return root end
-	return nil
+local function isPlayerAlive(targetPlayer: Player): boolean
+	local character = targetPlayer.Character
+	if not character then
+		return false
+	end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return false
+	end
+	return humanoid.Health > 0 and humanoid:GetState() ~= Enum.HumanoidStateType.Dead
 end
 
-local function targetAlive(model: Model): boolean
-	local humanoid = model:FindFirstChildOfClass("Humanoid")
-	return humanoid ~= nil and humanoid.Health > 0
+local function isPlayerKnocked(character: Model, humanoid: Humanoid): boolean
+	if humanoid.Health <= 0 then
+		return true
+	end
+
+	-- التحقق عبر Attributes الشائعة لحالة النوك
+	if character:GetAttribute("Knocked") == true
+		or character:GetAttribute("Downed") == true
+		or character:GetAttribute("IsDown") == true then
+		return true
+	end
+
+	-- التحقق عبر BoolValue داخل الشخصية
+	local knockedValue = character:FindFirstChild("Knocked")
+		or character:FindFirstChild("Downed")
+		or character:FindFirstChild("IsDown")
+	if knockedValue and knockedValue:IsA("BoolValue") and knockedValue.Value == true then
+		return true
+	end
+
+	-- التحقق من السقوط الفيزيائي
+	if humanoid.PlatformStand then
+		return true
+	end
+
+	return false
 end
 
-local function screenOffset(camera: Camera, worldPos: Vector3): number?
-	local screenPos, onScreen = camera:WorldToViewportPoint(worldPos)
-	if not onScreen or screenPos.Z <= 0 then return nil end
-	local center = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
-	return (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+local function resetCameraSmoothingState()
+	smoothedRotation = nil
+	lastAppliedPos = nil
 end
 
--- ------------------------- line of sight -------------------------
+local function getSensitivityScale(): number
+	local dpiFactor = MOUSE_DPI / REFERENCE_DPI
+	return math.clamp(dpiFactor * ROBLOX_SENSITIVITY * RAW_ACCEL_MULTIPLIER, 0.05, 2.0)
+end
 
-local losParams = RaycastParams.new()
-losParams.FilterType = Enum.RaycastFilterType.Exclude
+local function hasLineOfSight(origin: Vector3, targetPos: Vector3, targetCharacter: Model): boolean
+	local direction = targetPos - origin
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
 
-local function hasLineOfSight(targetModel: Model, aimPart: BasePart): boolean
-	local character = localPlayer.Character
-	losParams.FilterDescendantsInstances = { character, targetModel }
+	local ignoreList: { Instance } = { targetCharacter }
+	if player.Character then
+		table.insert(ignoreList, player.Character)
+	end
+	params.FilterDescendantsInstances = ignoreList
 
-	local camera = getCamera()
-	if not camera then return false end
-	local origin    = camera.CFrame.Position
-	local direction = aimPart.Position - origin
-
-	local result = Workspace:Raycast(origin, direction, losParams)
+	local result = Workspace:Raycast(origin, direction, params)
 	return result == nil
 end
 
--- ------------------------- scoring -------------------------
-
-local function scoreTarget(camera: Camera, model: Model, part: BasePart): number?
+local function findBestTarget(camera: Camera): { character: Model, position: Vector3 }?
+	local viewportSize = camera.ViewportSize
+	local screenCenter = Vector2.new(viewportSize.X * 0.5, viewportSize.Y * 0.5)
 	local camPos = camera.CFrame.Position
-	local distance = (part.Position - camPos).Magnitude
-	if distance > CONFIG.MaxDistance then return nil end
 
-	local offsetPx = screenOffset(camera, part.Position)
-	if not offsetPx or offsetPx > CONFIG.FOVRadiusPx then return nil end
-
-	if CONFIG.RequireLineOfSight and not hasLineOfSight(model, part) then return nil end
-
-	return offsetPx * 1000 + distance
-end
-
-local function lockTarget(model: Model, part: BasePart)
-	currentTarget = model
-	lockedPart    = part
-	-- Keep the smoothed point when switching between targets; glide, don't snap.
-	if not smoothedPoint then smoothedPoint = part.Position end
-	prevPartPos = part.Position
-	velSmooth   = Vector3.zero
-	graceTimer  = CONFIG.ReleaseTime
-end
-
-local function clearLock()
-	currentTarget = nil
-	lockedPart    = nil
-	smoothedPoint = nil
-	prevPartPos   = nil
-	velSmooth     = Vector3.zero
-end
-
-local function lockedStillValid(camera: Camera): boolean
-	if not currentTarget or not lockedPart then return false end
-	if not targetAlive(currentTarget) then return false end
-	if not lockedPart.Parent then return false end
-	if not scoreTarget(camera, currentTarget, lockedPart) then return false end
-	return true
-end
-
-local function chooseTarget(camera: Camera)
-	local folder = Workspace:FindFirstChild(CONFIG.TargetFolderName)
-	if not folder then return end
-
-	local bestModel: Model? = nil
-	local bestPart: BasePart? = nil
+	local bestTarget: { character: Model, position: Vector3 }? = nil
 	local bestScore = math.huge
 
-	for _, model in folder:GetChildren() do
-		if not model:IsA("Model") then continue end
-		if not targetAlive(model) then continue end
-		local part = getAimPart(model)
-		if not part then continue end
-
-		local score = scoreTarget(camera, model, part)
-		if score and score < bestScore then
-			bestScore = score
-			bestModel = model
-			bestPart  = part
+	for _, otherPlayer in ipairs(Players:GetPlayers()) do
+		if otherPlayer == player then
+			continue
 		end
-	end
 
-	-- Keep current lock unless the best candidate is clearly better (anti-flap).
-	-- Lower score = better; switch only when bestScore <= currentScore / hysteresis.
-	if currentTarget and lockedPart then
-		local currentScore = scoreTarget(camera, currentTarget, lockedPart)
-		if currentScore and bestScore >= currentScore / CONFIG.SwitchHysteresis then
-			return
+		if IGNORE_TEAMMATES and player.Team ~= nil and otherPlayer.Team == player.Team then
+			continue
 		end
-	end
 
-	if bestModel and bestPart then lockTarget(bestModel, bestPart) end
-end
-
--- ------------------------- camera update -------------------------
-
-local function onRenderStep(dt: number)
-	local camera = getCamera()
-	if not camera then return end
-
-	local character = localPlayer.Character
-	local myHumanoid = character and character:FindFirstChildOfClass("Humanoid")
-	local alive = myHumanoid ~= nil and myHumanoid.Health > 0
-
-	-- 1) Strength: keep strong assist while firing, even while strafing.
-	local fireScale = (CONFIG.PauseWhileFiring and firing) and CONFIG.FireAssistScale or 1
-	local wantsOn = enabled and alive
-	local desiredStrength = wantsOn and fireScale or 0
-	local rampTime = desiredStrength > strength and CONFIG.AttackTime or CONFIG.ReleaseTime
-	strength += (desiredStrength - strength) * math.clamp(dt / math.max(rampTime, 1e-4), 0, 1)
-
-	-- 2) Lock maintenance: short grace while invalid; evaluate candidates each frame
-	--    so two targets in the FOV do not freeze the current lock.
-	if wantsOn then
-		if currentTarget and lockedPart then
-			if lockedStillValid(camera) then
-				graceTimer = CONFIG.ReleaseTime
-			else
-				graceTimer -= dt
-				if graceTimer <= 0 then clearLock() end
-			end
+		local character = otherPlayer.Character
+		if not character then
+			continue
 		end
-		chooseTarget(camera)
-	end
 
-	if strength <= 0.001 or not lockedPart then return end
-
-	-- 3) Prediction using RELATIVE velocity (target motion minus your strafe motion).
-	local nowPos = lockedPart.Position
-	local predicted = nowPos + Vector3.new(0, CONFIG.HeadBiasY, 0)
-
-	if CONFIG.EnablePrediction then
-		if prevPartPos then
-			local rawVel = (nowPos - prevPartPos) / math.max(dt, 1e-4)
-			velSmooth = velSmooth:Lerp(rawVel, 1 - math.exp(-10 * dt))
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+		if not humanoid or isPlayerKnocked(character, humanoid) then
+			continue
 		end
-		prevPartPos = nowPos
 
-		local ownVel = Vector3.zero
-		local root = character and character:FindFirstChild("HumanoidRootPart")
-		if root then ownVel = root.AssemblyLinearVelocity end
+		local targetPart = character:FindFirstChild(TARGET_PART_NAME)
+			or character:FindFirstChild("HumanoidRootPart")
+			or character.PrimaryPart
 
-		local camPos = camera.CFrame.Position
-		local distance = (nowPos - camPos).Magnitude
-		local leadTime = math.min(distance / CONFIG.ProjectileSpeed, CONFIG.MaxLeadTime)
-		local relVel = velSmooth - ownVel
-		local lead = relVel * leadTime
-		if lead.Magnitude > CONFIG.MaxLeadStuds then
-			lead = lead.Unit * CONFIG.MaxLeadStuds
+		if not (targetPart and targetPart:IsA("BasePart")) then
+			continue
 		end
-		predicted = nowPos + lead + Vector3.new(0, CONFIG.HeadBiasY, 0)
-	end
 
-	-- Low-pass the aim point before any camera motion.
-	local pointAlpha = 1 - math.exp(-CONFIG.PointSmooth * dt)
-	smoothedPoint = (smoothedPoint or predicted):Lerp(predicted, pointAlpha)
+		local pos = targetPart.Position
+		local distance = (pos - camPos).Magnitude
 
-	local camPos     = camera.CFrame.Position
-	local currentDir = camera.CFrame.LookVector
-	local desiredDir = (smoothedPoint - camPos).Unit
+		if distance <= MAX_DISTANCE and distance > 0.01 then
+			local screenPoint, onScreen = camera:WorldToViewportPoint(pos)
+			if onScreen and screenPoint.Z > 0 then
+				local screenPos2D = Vector2.new(screenPoint.X, screenPoint.Y)
+				local fovDist = (screenPos2D - screenCenter).Magnitude
 
-	local angleDeg = math.deg(math.acos(math.clamp(currentDir:Dot(desiredDir), -1, 1)))
-
-	-- 4) Adaptive speed: smooth near the lock, fast on a real turn (fights / tracking).
-	local t = math.clamp(angleDeg / CONFIG.JitterThresholdDeg, 0, 1)
-	local smoothT = t * t * (3 - 2 * t)
-	local adaptiveSpeed = CONFIG.BaseSpeed + (CONFIG.FastSpeed - CONFIG.BaseSpeed) * smoothT
-	local alpha = (1 - math.exp(-adaptiveSpeed * dt)) * strength * CONFIG.AssistStrength
-
-	-- Deadzone curve: micro corrections fade instead of freezing / bouncing back.
-	local z = math.clamp(angleDeg / CONFIG.DeadzoneDegrees, 0, 1)
-	local deadZoneCurve = 0.12 + 0.88 * (z * z * (3 - 2 * z))
-
-	local desiredCF = CFrame.lookAt(camPos, smoothedPoint)
-
-	-- 5) الدمج: cap per-frame rotation at BlendDegPerSec.
-	local deltaAngle = math.acos(math.clamp(currentDir:Dot(desiredDir), -1, 1))
-	local maxStepRad = math.rad(CONFIG.BlendDegPerSec * dt)
-	local fraction   = alpha * deadZoneCurve
-	if deltaAngle > 1e-6 then
-		fraction = math.min(fraction, maxStepRad / deltaAngle)
-	end
-
-	-- Rotation-only write; position untouched for the AntiJitter pass at Camera + 2.
-	local blended = camera.CFrame:Lerp(desiredCF, fraction)
-	camera.CFrame = CFrame.lookAt(camPos, camPos + blended.LookVector)
-end
-
--- ------------------------- input -------------------------
-
-local function setEnabled(state: boolean)
-	enabled = state
-	if not state then clearLock() end
-end
-
-UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
-	if input.KeyCode == CONFIG.ToggleKey and not gameProcessed then
-		setEnabled(not enabled)
-	elseif input.KeyCode == CONFIG.ReservedKey then
-		-- Reserved by request: deliberately no action.
-	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and not gameProcessed then
-		firing = true
-	end
-end)
-
-UserInputService.InputEnded:Connect(function(input: InputObject)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 then
-		firing = false
-	end
-end)
-
-RunService:BindToRenderStep("AimAssist_Main", Enum.RenderPriority.Camera.Value + 1, onRenderStep)
-
-
---##############################################################################
---#  BLOCK B  —  SERVER SCRIPT  (ServerScriptService)                         #
---#  Authoritative damage. No client damage numbers, no RemoteEvents.          #
---##############################################################################
-
-do
-	local Players   = game:GetService("Players")
-	local Workspace = game:GetService("Workspace")
-
-	local WEAPON_STATS = {
-		TargetFolderName = "Targets",
-		Damage           = 18,
-		MaxRange         = 565,
-		FireRate         = 0.45,
-		ServerConeDeg    = 10,        -- fallback tolerance when the body faces off-camera
-	}
-
-	local PART_MULT = {
-		Head       = 1.6,
-		Neck       = 1.35,
-		UpperTorso = 1.10,
-		Torso      = 1.10,
-	}
-
-	local cooldowns: { [Player]: number } = {}
-
-	local function findHumanoid(instance: Instance): Humanoid?
-		local model = instance:FindFirstAncestorOfClass("Model")
-		if not model then return nil end
-		return model:FindFirstChildOfClass("Humanoid")
-	end
-
-	local function partFor(model: Model): BasePart?
-		local head = model:FindFirstChild("Head")
-		if head and head:IsA("BasePart") then return head end
-		if model.PrimaryPart then return model.PrimaryPart end
-		return model:FindFirstChild("HumanoidRootPart") :: BasePart?
-	end
-
-	-- Fallback: nearest valid target inside a server-side cone, so strafing
-	-- (character body facing away from camera) still registers a hit.
-	local function findTargetNear(origin: Vector3, lookDir: Vector3, character: Model): (Model?, BasePart?)
-		local folder = Workspace:FindFirstChild(WEAPON_STATS.TargetFolderName)
-		if not folder then return nil, nil end
-
-		local los = RaycastParams.new()
-		los.FilterType = Enum.RaycastFilterType.Exclude
-		los.FilterDescendantsInstances = { character }
-
-		local bestModel: Model?, bestPart: BasePart?, bestScore = nil, nil, math.huge
-		for _, model in folder:GetChildren() do
-			if not model:IsA("Model") then continue end
-			local hum = model:FindFirstChildOfClass("Humanoid")
-			if not hum or hum.Health <= 0 then continue end
-
-			local part = partFor(model)
-			if not part then continue end
-
-			local to = part.Position - origin
-			local dist = to.Magnitude
-			if dist > WEAPON_STATS.MaxRange then continue end
-
-			local angle = math.deg(math.acos(math.clamp(lookDir:Dot(to.Unit), -1, 1)))
-			if angle > WEAPON_STATS.ServerConeDeg then continue end
-
-			los.FilterDescendantsInstances = { character, model }
-			local blocked = Workspace:Raycast(origin, to, los)
-			if blocked then continue end
-
-			local score = angle * 1000 + dist
-			if score < bestScore then
-				bestScore, bestModel, bestPart = score, model, part
-			end
-		end
-		return bestModel, bestPart
-	end
-
-	local function applyDamage(part: BasePart)
-		local humanoid = findHumanoid(part)
-		if not humanoid or humanoid.Health <= 0 then return end
-		local multiplier = PART_MULT[part.Name] or 1
-		humanoid:TakeDamage(math.clamp(WEAPON_STATS.Damage * multiplier, 0, 100))
-	end
-
-	local function hookTool(tool: Tool)
-		if tool:GetAttribute("DamageHooked") then return end
-		tool:SetAttribute("DamageHooked", true)
-
-		tool.Activated:Connect(function()
-			local character = tool.Parent
-			if not character or not character:IsA("Model") then return end
-
-			local humanoid = character:FindFirstChildOfClass("Humanoid")
-			if not humanoid or humanoid.Health <= 0 then return end
-
-			local player = Players:GetPlayerFromCharacter(character)
-			if not player then return end
-
-			local now = os.clock()
-			if cooldowns[player] and now - cooldowns[player] < WEAPON_STATS.FireRate then return end
-			cooldowns[player] = now
-
-			local originPart = tool:FindFirstChild("Handle")
-				or character:FindFirstChild("Head")
-				or character:FindFirstChild("HumanoidRootPart")
-			if not originPart then return end
-
-			local origin  = originPart.Position
-			local lookDir = originPart.CFrame.LookVector
-
-			local params = RaycastParams.new()
-			params.FilterType = Enum.RaycastFilterType.Exclude
-			params.FilterDescendantsInstances = { character }
-
-			local result = Workspace:Raycast(origin, lookDir * WEAPON_STATS.MaxRange, params)
-			if result then
-				local targetHumanoid = findHumanoid(result.Instance)
-				if targetHumanoid then
-					applyDamage(result.Instance :: BasePart)
-					return
+				if fovDist <= FOV_RADIUS_PIXELS then
+					if hasLineOfSight(camPos, pos, character) then
+						local score = fovDist + (distance * 0.35)
+						if score < bestScore then
+							bestScore = score
+							bestTarget = { character = character, position = pos }
+						end
+					end
 				end
 			end
-
-			-- Body/strafe fallback: pick the nearest valid target inside the cone.
-			local _, part = findTargetNear(origin, lookDir, character)
-			if part then applyDamage(part) end
-		end)
-	end
-
-	local function watchContainer(container: Instance)
-		for _, child in container:GetChildren() do
-			if child:IsA("Tool") then hookTool(child) end
 		end
-		container.ChildAdded:Connect(function(child)
-			if child:IsA("Tool") then hookTool(child) end
-		end)
 	end
 
-	local function hookPlayer(player: Player)
-		local backpack = player:FindFirstChildOfClass("Backpack")
-		if backpack then watchContainer(backpack) end
-		player.ChildAdded:Connect(function(child)
-			if child:IsA("Backpack") then watchContainer(child) end
-		end)
-		player.CharacterAdded:Connect(function(character)
-			watchContainer(character)
-		end)
-	end
-
-	Players.PlayerAdded:Connect(hookPlayer)
-	for _, existing in Players:GetPlayers() do hookPlayer(existing) end
-
-	if script.Parent and script.Parent:IsA("Tool") then
-		hookTool(script.Parent)
-	end
-
-	-- Security checklist:
-	--   1. No damage value comes from the client.
-	--   2. Stats live on the server (damage, range, fire rate, cone, part multipliers).
-	--   3. Server re-validates: alive target, range, own raycast, LOS, cooldown.
-	--   4. TakeDamage runs server-side; health replicates automatically.
+	return bestTarget
 end
+
+local function applyCameraRotation(camera: Camera, targetRotation: CFrame)
+	local dist = (camera.CFrame.Position - camera.Focus.Position).Magnitude
+	if dist < FIRST_PERSON_DIST then
+		camera.CFrame = CFrame.new(camera.CFrame.Position) * targetRotation.Rotation
+	else
+		camera.CFrame = CFrame.new(camera.Focus.Position) * targetRotation.Rotation * CFrame.new(0, 0, dist)
+	end
+end
+
+-- إعادة ضبط حالة التنعيم عند تغيير الشخصية أو موتها
+local function hookCharacter(character: Model)
+	resetCameraSmoothingState()
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	if humanoid then
+		humanoid.Died:Connect(resetCameraSmoothingState)
+	end
+end
+
+if player.Character then
+	hookCharacter(player.Character)
+end
+player.CharacterAdded:Connect(hookCharacter)
+
+-- التحكم بالأزرار: K للتبديل، P مقروء بدون أي وظيفة
+UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessedEvent: boolean)
+	if gameProcessedEvent then
+		return
+	end
+
+	if input.KeyCode == TOGGLE_KEY then
+		isTrackingEnabled = not isTrackingEnabled
+		if not isTrackingEnabled then
+			resetCameraSmoothingState()
+		end
+	elseif input.KeyCode == RESERVED_NOOP_KEY then
+		return
+	end
+end)
+
+-- حلقة التتبع والتنعيم الموحدة في فريم واحد دون تعارض
+RunService:BindToRenderStep("UnifiedTargetTracker", Enum.RenderPriority.Camera.Value + 1, function(dt: number)
+	local camera = getCamera()
+	if not camera then
+		return
+	end
+
+	if not isTrackingEnabled or not isPlayerAlive(player) or camera.CameraType == Enum.CameraType.Scriptable then
+		resetCameraSmoothingState()
+		lastCameraType = camera.CameraType
+		return
+	end
+
+	if lastCameraType ~= camera.CameraType then
+		lastCameraType = camera.CameraType
+		smoothedRotation = camera.CFrame.Rotation
+		lastAppliedPos = camera.CFrame.Position
+		return
+	end
+
+	local currentCFrame = camera.CFrame
+	if not smoothedRotation then
+		smoothedRotation = currentCFrame.Rotation
+		lastAppliedPos = currentCFrame.Position
+		return
+	end
+
+	-- إعادة مزامنة عند الانتقال المفاجئ أو الـ Respawn
+	if lastAppliedPos and (currentCFrame.Position - lastAppliedPos).Magnitude > POSITION_RESET_STUDS then
+		smoothedRotation = currentCFrame.Rotation
+		lastAppliedPos = currentCFrame.Position
+	end
+
+	local best = findBestTarget(camera)
+	if not best then
+		smoothedRotation = currentCFrame.Rotation
+		lastAppliedPos = currentCFrame.Position
+		return
+	end
+
+	local safeDt = math.min(dt, MAX_DT)
+	local sensScale = getSensitivityScale()
+
+	-- حساب اتجاه الهدف مع مراعاة الحساسية
+	local desiredLook = CFrame.lookAt(currentCFrame.Position, best.position)
+	local aimAlpha = math.clamp(1 - math.exp(-BASE_SMOOTHNESS * sensScale * safeDt), 0, 1)
+	local aimedRotation = currentCFrame.Rotation:Slerp(desiredLook.Rotation, aimAlpha)
+
+	-- حساب زاوية الفرق لتطبيق Smoothstep وتفادي الاهتزاز والانحراف
+	local dot = math.clamp(smoothedRotation.LookVector:Dot(aimedRotation.LookVector), -1, 1)
+	local angleDeg = math.deg(math.acos(dot))
+
+	if angleDeg > MAX_LAG_DEGREES then
+		smoothedRotation = aimedRotation
+	end
+
+	local rawT = math.clamp(angleDeg / JITTER_THRESHOLD_DEG, 0, 1)
+	local smoothT = rawT * rawT * (3 - 2 * rawT)
+	local jitterSpeed = JITTER_BASE_SMOOTH + (JITTER_FAST_SMOOTH - JITTER_BASE_SMOOTH) * smoothT
+	local jitterAlpha = math.clamp(1 - math.exp(-jitterSpeed * safeDt), 0, 1)
+
+	smoothedRotation = smoothedRotation:Slerp(aimedRotation, jitterAlpha)
+	applyCameraRotation(camera, smoothedRotation)
+	lastAppliedPos = camera.CFrame.Position
+end)
