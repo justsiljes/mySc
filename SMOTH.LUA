@@ -1,13 +1,18 @@
 -- AntiJitter_LocalScript
 -- Place: StarterPlayer > StarterPlayerScripts (LocalScript)
 --
--- Purpose: smooths camera rotation to remove tiny walking/idle jitter.
--- It works alongside AimAssist_Main without conflict:
+-- Camera micro-shake smoother. Runs with the aim script in this order:
 --   AntiJitter_Restore  -> Camera - 1
---   AimAssist_Main      -> Camera + 1   (target correction)
---   AntiJitter_Apply    -> Camera + 2   (smooth the final rotation)
+--   AimAssist_Main      -> Camera + 1
+--   AntiJitter_Apply    -> Camera + 2
 --
--- It only writes rotation; it never changes CameraType and never binds K/P.
+-- Fixes for "breaks after a while":
+--   * Slerp (shortest-arc rotation) instead of plain CFrame Lerp, so the basis
+--     never loses orthonormal shape over long sessions.
+--   * Lag recovery: if the smoothed rotation falls too far behind the real one,
+--     it re-syncs instead of accumulating drift.
+--   * Position-jump reset on respawn / teleport.
+-- It writes rotation only, never changes CameraType, and binds no keys.
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -17,18 +22,21 @@ local player = Players.LocalPlayer
 
 -- ============================== CONFIG ==============================
 local Settings = {
-	Enabled          = true,
-	BaseSmooth       = 26,    -- small-angle smoothing (lower = heavier/softer, higher = snappier)
-	FastSmooth       = 140,    -- large-angle / real-turn response
-	JitterThreshold  = 4,      -- degrees where the curve reaches FastSmooth
-	FirstPersonDist  = 0.75,   -- below this focus distance, treat as first person
-	MaxDt            = 0.05,   -- guard against frame spikes
+	Enabled           = true,
+	BaseSmooth        = 18,      -- small-angle smoothing (lower = heavier/softer)
+	FastSmooth        = 220,      -- large-angle response; high so flicks/aim pass untouched
+	JitterThreshold   = 4,        -- degrees where the curve reaches FastSmooth
+	MaxLagDegrees     = 12,       -- recovery: resync when lag exceeds this angle
+	PositionResetStuds = 8,       -- teleport/respawn position jump that resets state
+	FirstPersonDist   = 0.75,
+	MaxDt             = 0.05,
 }
 -- ====================================================================
 
 local realCFrame: CFrame? = nil
 local smoothedRotation: CFrame? = nil
 local lastCameraType: Enum.CameraType? = nil
+local lastAppliedPos: Vector3? = nil
 
 local function currentCamera(): Camera?
 	return Workspace.CurrentCamera
@@ -45,6 +53,7 @@ end
 local function resetState()
 	realCFrame = nil
 	smoothedRotation = nil
+	lastAppliedPos = nil
 end
 
 local function hookCharacter(character: Model)
@@ -79,7 +88,7 @@ RunService:BindToRenderStep("AntiJitter_Restore", Enum.RenderPriority.Camera.Val
 	end
 end)
 
--- 2. Apply the smoothed rotation after the AimAssist pass (Camera + 1).
+-- 2. Apply smoothed rotation after the AimAssist pass (Camera + 1).
 RunService:BindToRenderStep("AntiJitter_Apply", Enum.RenderPriority.Camera.Value + 2, function(dt)
 	local camera = currentCamera()
 	if not Settings.Enabled or not camera then return end
@@ -90,27 +99,40 @@ RunService:BindToRenderStep("AntiJitter_Apply", Enum.RenderPriority.Camera.Value
 		return
 	end
 
-	-- A camera-type change starts fresh with no sudden pull.
+	-- Camera-type change starts fresh, no sudden pull.
 	if lastCameraType ~= camera.CameraType then
 		lastCameraType = camera.CameraType
 		realCFrame = camera.CFrame
 		smoothedRotation = realCFrame.Rotation
+		lastAppliedPos = realCFrame.Position
 		return
 	end
 
 	realCFrame = camera.CFrame
+
 	if not smoothedRotation then
 		smoothedRotation = realCFrame.Rotation
+		lastAppliedPos = realCFrame.Position
 		return
+	end
+
+	-- Respawn / teleport: the position jumped, so re-sync the rotation reference.
+	if lastAppliedPos and (realCFrame.Position - lastAppliedPos).Magnitude > Settings.PositionResetStuds then
+		smoothedRotation = realCFrame.Rotation
+		lastAppliedPos = realCFrame.Position
 	end
 
 	local safeDt = math.min(dt, Settings.MaxDt)
 
-	-- Angle between the smoothed rotation and the real rotation this frame.
 	local dot = math.clamp(
 		smoothedRotation.LookVector:Dot(realCFrame.LookVector), -1, 1
 	)
 	local angleDeg = math.deg(math.acos(dot))
+
+	-- Lag recovery: stop accumulated drift before it becomes visible wobble.
+	if angleDeg > Settings.MaxLagDegrees then
+		smoothedRotation = realCFrame.Rotation
+	end
 
 	-- Smoothstep: heavy smoothing on tiny shakes, fast response on real turns.
 	local rawT = math.clamp(angleDeg / Settings.JitterThreshold, 0, 1)
@@ -120,9 +142,9 @@ RunService:BindToRenderStep("AntiJitter_Apply", Enum.RenderPriority.Camera.Value
 		+ (Settings.FastSmooth - Settings.BaseSmooth) * smoothT
 	local alpha = 1 - math.exp(-currentSpeed * safeDt)
 
-	smoothedRotation = smoothedRotation:Lerp(realCFrame.Rotation, alpha)
+	-- Slerp keeps the rotation orthonormal (plain Lerp can slowly degrade it).
+	smoothedRotation = smoothedRotation:Slerp(realCFrame.Rotation, alpha)
 
-	-- Re-apply around the Focus point so walking/ Riding does not drift position.
 	local dist = (realCFrame.Position - camera.Focus.Position).Magnitude
 	if dist < Settings.FirstPersonDist then
 		camera.CFrame = CFrame.new(camera.CFrame.Position) * smoothedRotation
@@ -130,4 +152,6 @@ RunService:BindToRenderStep("AntiJitter_Apply", Enum.RenderPriority.Camera.Value
 		camera.CFrame = CFrame.new(camera.Focus.Position) * smoothedRotation
 			* CFrame.new(0, 0, dist)
 	end
+
+	lastAppliedPos = camera.CFrame.Position
 end)
