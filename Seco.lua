@@ -7,14 +7,14 @@ local Workspace = game:GetService("Workspace")
 local player = Players.LocalPlayer
 
 -- =========================
--- إعدادات التتبع المباشر
+-- إعدادات التتبع أثناء الحركة
 -- =========================
 local MAX_DISTANCE = 600
-local FOV_RADIUS_PIXELS = 160
-local TRACKING_SPEED = 45           -- سرعة عالية لتقليل التأخر عن الهدف
+local FOV_RADIUS_PIXELS = 140
+local TRACKING_SPEED = 55           -- سرعة عالية لتثبيت الرأس أثناء الحركة والركض
 local IGNORE_TEAMMATES = false
 local TARGET_PART_NAME = "Head"
-local HEAD_Y_OFFSET = 0.20
+local HEAD_Y_OFFSET = 0.22
 
 -- =========================
 -- معايرة الحساسية و DPI و Raw Accel
@@ -27,7 +27,7 @@ local RAW_ACCEL_MULTIPLIER = 0.17
 -- =========================
 -- منع الهزة وتأخر الاستجابة
 -- =========================
-local SNAP_ANGLE_DEG = 14           -- إذا زاد الفرق عن هذه الزاوية يلحق بالهدف بسرعة أكبر
+local SNAP_ANGLE_DEG = 12
 local MAX_DT = 0.05
 
 -- =========================
@@ -73,9 +73,8 @@ end
 
 local function getSensitivityFactor(): number
 	local dpiRatio = MOUSE_DPI / REFERENCE_DPI
-	-- موازنة محسوبة حتى لا يقتل معامل 0.17 سرعة تتبع الهدف
 	local rawFactor = dpiRatio * ROBLOX_SENSITIVITY * RAW_ACCEL_MULTIPLIER
-	return math.clamp(rawFactor * 3.2, 0.65, 2.2)
+	return math.clamp(rawFactor * 3.5, 0.8, 2.4)
 end
 
 local function hasLineOfSight(origin: Vector3, targetPos: Vector3, targetCharacter: Model): boolean
@@ -169,7 +168,8 @@ UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessedEv
 	end
 end)
 
-RunService:BindToRenderStep("DirectTargetAim", Enum.RenderPriority.Camera.Value + 1, function(dt: number)
+-- استخدام Camera.Value + 2 لضمان التنفيذ بعد تحديث الكاميرا لحركة اللاعب في نفس الفريم
+RunService:BindToRenderStep("MoveAndTrackAim", Enum.RenderPriority.Camera.Value + 2, function(dt: number)
 	local camera = getCamera()
 	if not camera or not isTrackingEnabled then
 		smoothedLook = nil
@@ -192,7 +192,7 @@ RunService:BindToRenderStep("DirectTargetAim", Enum.RenderPriority.Camera.Value 
 	local safeDt = math.min(dt, MAX_DT)
 	local speedMultiplier = getSensitivityFactor()
 	if angleDeg > SNAP_ANGLE_DEG then
-		speedMultiplier *= 2.2
+		speedMultiplier *= 2.4
 	end
 
 	local alpha = math.clamp(1 - math.exp(-TRACKING_SPEED * speedMultiplier * safeDt), 0, 1)
