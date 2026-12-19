@@ -10,10 +10,11 @@ local player = Players.LocalPlayer
 -- الإعدادات العامة والتتبع
 -- =========================
 local MAX_DISTANCE = 600
-local FOV_RADIUS_PIXELS = 135
-local BASE_SMOOTHNESS = 12
-local IGNORE_TEAMMATES = false
-local TARGET_PART_NAME = "Head" -- يمكنك تغييرها إلى "HumanoidRootPart" أو "UpperTorso"
+local FOV_RADIUS_PIXELS = 140
+local BASE_SMOOTHNESS = 26          -- رفعناها لتقليل ضياع الطلقات مع الحفاظ على السلاسة
+local IGNORE_TEAMMATES = true
+local TARGET_PART_NAME = "Head"
+local HEAD_Y_OFFSET = 0.25          -- إزاحة بسيطة للأعلى لتفادي النزول أسفل الرأس
 
 -- =========================
 -- معايرة الحساسية و DPI و Raw Accel
@@ -24,12 +25,12 @@ local ROBLOX_SENSITIVITY = 1.67
 local RAW_ACCEL_MULTIPLIER = 0.17
 
 -- =========================
--- إعدادات التنعيم الطبيعي (Anti-Jitter / Slerp)
+-- إعدادات تقوية منع الهزة (Anti-Jitter)
 -- =========================
-local JITTER_BASE_SMOOTH = 18
-local JITTER_FAST_SMOOTH = 220
-local JITTER_THRESHOLD_DEG = 4
-local MAX_LAG_DEGREES = 12
+local JITTER_BASE_SMOOTH = 11       -- تنعيم أقوى للاهتزازات الصغيرة (أقل = أثبت ضد الهزة)
+local JITTER_FAST_SMOOTH = 260      -- استجابة سريعة للحركات الواسعة الواضحة
+local JITTER_THRESHOLD_DEG = 3.5    -- عتبة الزاوية بالدرجات بين التثبيت والحركة السريعة
+local MAX_LAG_DEGREES = 8           -- استعادة أسرع لتقليل الانحراف أو القفزات
 local POSITION_RESET_STUDS = 8
 local FIRST_PERSON_DIST = 0.75
 local MAX_DT = 0.05
@@ -69,14 +70,12 @@ local function isPlayerKnocked(character: Model, humanoid: Humanoid): boolean
 		return true
 	end
 
-	-- التحقق عبر Attributes الشائعة لحالة النوك
 	if character:GetAttribute("Knocked") == true
 		or character:GetAttribute("Downed") == true
 		or character:GetAttribute("IsDown") == true then
 		return true
 	end
 
-	-- التحقق عبر BoolValue داخل الشخصية
 	local knockedValue = character:FindFirstChild("Knocked")
 		or character:FindFirstChild("Downed")
 		or character:FindFirstChild("IsDown")
@@ -84,7 +83,6 @@ local function isPlayerKnocked(character: Model, humanoid: Humanoid): boolean
 		return true
 	end
 
-	-- التحقق من السقوط الفيزيائي
 	if humanoid.PlatformStand then
 		return true
 	end
@@ -99,7 +97,8 @@ end
 
 local function getSensitivityScale(): number
 	local dpiFactor = MOUSE_DPI / REFERENCE_DPI
-	return math.clamp(dpiFactor * ROBLOX_SENSITIVITY * RAW_ACCEL_MULTIPLIER, 0.05, 2.0)
+	-- رفع الحد الأدنى قليلاً حتى لا يصبح التتبع بطيئاً جداً مع الضرب في 0.17
+	return math.clamp(dpiFactor * ROBLOX_SENSITIVITY * RAW_ACCEL_MULTIPLIER, 0.25, 2.0)
 end
 
 local function hasLineOfSight(origin: Vector3, targetPos: Vector3, targetCharacter: Model): boolean
@@ -153,6 +152,10 @@ local function findBestTarget(camera: Camera): { character: Model, position: Vec
 		end
 
 		local pos = targetPart.Position
+		if targetPart.Name == "Head" then
+			pos += Vector3.new(0, HEAD_Y_OFFSET, 0)
+		end
+
 		local distance = (pos - camPos).Magnitude
 
 		if distance <= MAX_DISTANCE and distance > 0.01 then
@@ -163,7 +166,7 @@ local function findBestTarget(camera: Camera): { character: Model, position: Vec
 
 				if fovDist <= FOV_RADIUS_PIXELS then
 					if hasLineOfSight(camPos, pos, character) then
-						local score = fovDist + (distance * 0.35)
+						local score = fovDist + (distance * 0.25)
 						if score < bestScore then
 							bestScore = score
 							bestTarget = { character = character, position = pos }
@@ -186,7 +189,6 @@ local function applyCameraRotation(camera: Camera, targetRotation: CFrame)
 	end
 end
 
--- إعادة ضبط حالة التنعيم عند تغيير الشخصية أو موتها
 local function hookCharacter(character: Model)
 	resetCameraSmoothingState()
 	local humanoid = character:WaitForChild("Humanoid", 10)
@@ -200,7 +202,7 @@ if player.Character then
 end
 player.CharacterAdded:Connect(hookCharacter)
 
--- التحكم بالأزرار: K للتبديل، P مقروء بدون أي وظيفة
+-- زر K للتبديل، وزر P مقروء بدون أي وظيفة
 UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessedEvent: boolean)
 	if gameProcessedEvent then
 		return
@@ -216,7 +218,6 @@ UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessedEv
 	end
 end)
 
--- حلقة التتبع والتنعيم الموحدة في فريم واحد دون تعارض
 RunService:BindToRenderStep("UnifiedTargetTracker", Enum.RenderPriority.Camera.Value + 1, function(dt: number)
 	local camera = getCamera()
 	if not camera then
@@ -243,7 +244,6 @@ RunService:BindToRenderStep("UnifiedTargetTracker", Enum.RenderPriority.Camera.V
 		return
 	end
 
-	-- إعادة مزامنة عند الانتقال المفاجئ أو الـ Respawn
 	if lastAppliedPos and (currentCFrame.Position - lastAppliedPos).Magnitude > POSITION_RESET_STUDS then
 		smoothedRotation = currentCFrame.Rotation
 		lastAppliedPos = currentCFrame.Position
@@ -259,12 +259,12 @@ RunService:BindToRenderStep("UnifiedTargetTracker", Enum.RenderPriority.Camera.V
 	local safeDt = math.min(dt, MAX_DT)
 	local sensScale = getSensitivityScale()
 
-	-- حساب اتجاه الهدف مع مراعاة الحساسية
+	-- حساب اتجاه الهدف بدقة أعلى
 	local desiredLook = CFrame.lookAt(currentCFrame.Position, best.position)
 	local aimAlpha = math.clamp(1 - math.exp(-BASE_SMOOTHNESS * sensScale * safeDt), 0, 1)
 	local aimedRotation = currentCFrame.Rotation:Slerp(desiredLook.Rotation, aimAlpha)
 
-	-- حساب زاوية الفرق لتطبيق Smoothstep وتفادي الاهتزاز والانحراف
+	-- تقوية منع الهزة عبر Smoothstep و Slerp
 	local dot = math.clamp(smoothedRotation.LookVector:Dot(aimedRotation.LookVector), -1, 1)
 	local angleDeg = math.deg(math.acos(dot))
 
