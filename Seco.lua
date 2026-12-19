@@ -12,7 +12,7 @@ local player = Players.LocalPlayer
 local MAX_DISTANCE = 600
 local FOV_RADIUS_PIXELS = 150
 local TRACKING_SPEED = 55           -- سرعة عالية لتثبيت الرأس أثناء الحركة والركض
-local IGNORE_TEAMMATES = true
+local IGNORE_TEAMMATES = false
 local TARGET_PART_NAME = "Head"
 local HEAD_Y_OFFSET = 0.22
 
