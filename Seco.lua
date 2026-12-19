@@ -7,7 +7,7 @@ local Workspace = game:GetService("Workspace")
 local player = Players.LocalPlayer
 
 -- =========================
--- الإعدادات
+-- اعدادات
 -- =========================
 local MAX_DISTANCE = 600
 local FOV_RADIUS_PIXELS = 160
