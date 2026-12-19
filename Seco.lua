@@ -7,14 +7,14 @@ local Workspace = game:GetService("Workspace")
 local player = Players.LocalPlayer
 
 -- =========================
--- الإعدادات
+-- الإعدادات (حركة أهدأ وأكثر طبيعية)
 -- =========================
 local MAX_DISTANCE = 600
 local FOV_RADIUS_PIXELS = 150
-local TRACKING_SPEED = 42           -- موازنة بين الدقة ومنع ضياع الطلقات والحركة الطبيعية
-local IGNORE_TEAMMATES = false
+local TRACKING_SPEED = 14           -- سرعة متوسطة وهادئة لتجنب القفز المفاجئ
+local IGNORE_TEAMMATES = true
 local TARGET_PART_NAME = "Head"
-local HEAD_Y_OFFSET = 0.18
+local HEAD_Y_OFFSET = 0.16
 
 -- معايرة الحساسية و DPI و Raw Accel
 local MOUSE_DPI = 250
@@ -22,9 +22,9 @@ local REFERENCE_DPI = 800
 local ROBLOX_SENSITIVITY = 1.67
 local RAW_ACCEL_MULTIPLIER = 0.17
 
--- منع الهزة والحفاظ على السلاسة الطبيعية
-local JITTER_DEADZONE_DEG = 0.35    -- تجاهل الاهتزازات الدقيقة جداً التي تشوه المنظر
-local SNAP_ANGLE_DEG = 10
+-- تنعيم ومنع الهزة قرب الهدف
+local JITTER_DEADZONE_DEG = 0.65    -- تجاهل الاهتزازات الصغيرة جداً لمنع الرجفة
+local SETTLE_ANGLE_DEG = 4.0        -- تهدئة الحركة عندما يصبح الفرق قريباً من الهدف
 local MAX_DT = 0.05
 
 -- الأزرار
@@ -67,7 +67,7 @@ end
 local function getSensitivityFactor(): number
 	local dpiRatio = MOUSE_DPI / REFERENCE_DPI
 	local rawFactor = dpiRatio * ROBLOX_SENSITIVITY * RAW_ACCEL_MULTIPLIER
-	return math.clamp(rawFactor * 3.2, 0.75, 2.0)
+	return math.clamp(rawFactor * 2.4, 0.45, 1.35)
 end
 
 local function hasLineOfSight(origin: Vector3, targetPos: Vector3, targetCharacter: Model): boolean
@@ -161,7 +161,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessedEv
 	end
 end)
 
-RunService:BindToRenderStep("CleanNaturalTargetAim", Enum.RenderPriority.Camera.Value + 2, function(dt: number)
+RunService:BindToRenderStep("SmoothHandLikeAim", Enum.RenderPriority.Camera.Value + 2, function(dt: number)
 	local camera = getCamera()
 	if not camera or not isTrackingEnabled then
 		smoothedLook = nil
@@ -181,7 +181,7 @@ RunService:BindToRenderStep("CleanNaturalTargetAim", Enum.RenderPriority.Camera.
 	local dot = math.clamp(currentLook:Dot(desiredLook), -1, 1)
 	local angleDeg = math.deg(math.acos(dot))
 
-	-- تجاهل الفروقات الدقيقة جداً للحفاظ على مظهر طبيعي مستقر
+	-- تجاهل الاهتزازات الصغيرة جداً للحفاظ على استقرار الصورة
 	if angleDeg <= JITTER_DEADZONE_DEG then
 		camera.CFrame = CFrame.lookAt(camPos, camPos + currentLook)
 		return
@@ -189,17 +189,19 @@ RunService:BindToRenderStep("CleanNaturalTargetAim", Enum.RenderPriority.Camera.
 
 	local safeDt = math.min(dt, MAX_DT)
 	local speedMultiplier = getSensitivityFactor()
-	if angleDeg > SNAP_ANGLE_DEG then
-		speedMultiplier *= 2.0
+
+	-- تهدئة تدريجية عند الاقتراب من الهدف لتفادي التجاوز والهزة
+	local settleFactor = 1.0
+	if angleDeg < SETTLE_ANGLE_DEG then
+		settleFactor = math.clamp(angleDeg / SETTLE_ANGLE_DEG, 0.25, 1.0)
 	end
 
-	local alpha = math.clamp(1 - math.exp(-TRACKING_SPEED * speedMultiplier * safeDt), 0, 1)
-	local nextLook = currentLook:Lerp(desiredLook, alpha)
-	if nextLook.Magnitude < 1e-4 then
-		nextLook = desiredLook
-	else
-		nextLook = nextLook.Unit
-	end
+	local effectiveSpeed = TRACKING_SPEED * speedMultiplier * settleFactor
+	local alpha = math.clamp(1 - math.exp(-effectiveSpeed * safeDt), 0, 1)
+
+	local currentCF = CFrame.lookAt(camPos, camPos + currentLook)
+	local targetCF = CFrame.lookAt(camPos, camPos + desiredLook)
+	local nextLook = currentCF:Lerp(targetCF, alpha).LookVector.Unit
 
 	smoothedLook = nextLook
 	camera.CFrame = CFrame.lookAt(camPos, camPos + nextLook)
