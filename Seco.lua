@@ -7,14 +7,14 @@ local Workspace = game:GetService("Workspace")
 local player = Players.LocalPlayer
 
 -- =========================
--- الإعدادات العامة والتتبع
+-- إعدادات التتبع المباشر
 -- =========================
 local MAX_DISTANCE = 600
-local FOV_RADIUS_PIXELS = 140
-local BASE_SMOOTHNESS = 26          -- رفعناها لتقليل ضياع الطلقات مع الحفاظ على السلاسة
-local IGNORE_TEAMMATES = true
+local FOV_RADIUS_PIXELS = 160
+local TRACKING_SPEED = 45           -- سرعة عالية لتقليل التأخر عن الهدف
+local IGNORE_TEAMMATES = false
 local TARGET_PART_NAME = "Head"
-local HEAD_Y_OFFSET = 0.25          -- إزاحة بسيطة للأعلى لتفادي النزول أسفل الرأس
+local HEAD_Y_OFFSET = 0.20
 
 -- =========================
 -- معايرة الحساسية و DPI و Raw Accel
@@ -25,14 +25,9 @@ local ROBLOX_SENSITIVITY = 1.67
 local RAW_ACCEL_MULTIPLIER = 0.17
 
 -- =========================
--- إعدادات تقوية منع الهزة (Anti-Jitter)
+-- منع الهزة وتأخر الاستجابة
 -- =========================
-local JITTER_BASE_SMOOTH = 11       -- تنعيم أقوى للاهتزازات الصغيرة (أقل = أثبت ضد الهزة)
-local JITTER_FAST_SMOOTH = 260      -- استجابة سريعة للحركات الواسعة الواضحة
-local JITTER_THRESHOLD_DEG = 3.5    -- عتبة الزاوية بالدرجات بين التثبيت والحركة السريعة
-local MAX_LAG_DEGREES = 8           -- استعادة أسرع لتقليل الانحراف أو القفزات
-local POSITION_RESET_STUDS = 8
-local FIRST_PERSON_DIST = 0.75
+local SNAP_ANGLE_DEG = 14           -- إذا زاد الفرق عن هذه الزاوية يلحق بالهدف بسرعة أكبر
 local MAX_DT = 0.05
 
 -- =========================
@@ -42,27 +37,13 @@ local TOGGLE_KEY = Enum.KeyCode.K
 local RESERVED_NOOP_KEY = Enum.KeyCode.P -- مسجل بدون أي وظيفة
 
 -- =========================
--- الحالة الداخلية
+-- الحالة
 -- =========================
 local isTrackingEnabled = false
-local smoothedRotation: CFrame? = nil
-local lastCameraType: Enum.CameraType? = nil
-local lastAppliedPos: Vector3? = nil
+local smoothedLook: Vector3? = nil
 
 local function getCamera(): Camera?
 	return Workspace.CurrentCamera
-end
-
-local function isPlayerAlive(targetPlayer: Player): boolean
-	local character = targetPlayer.Character
-	if not character then
-		return false
-	end
-	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	if not humanoid then
-		return false
-	end
-	return humanoid.Health > 0 and humanoid:GetState() ~= Enum.HumanoidStateType.Dead
 end
 
 local function isPlayerKnocked(character: Model, humanoid: Humanoid): boolean
@@ -90,15 +71,11 @@ local function isPlayerKnocked(character: Model, humanoid: Humanoid): boolean
 	return false
 end
 
-local function resetCameraSmoothingState()
-	smoothedRotation = nil
-	lastAppliedPos = nil
-end
-
-local function getSensitivityScale(): number
-	local dpiFactor = MOUSE_DPI / REFERENCE_DPI
-	-- رفع الحد الأدنى قليلاً حتى لا يصبح التتبع بطيئاً جداً مع الضرب في 0.17
-	return math.clamp(dpiFactor * ROBLOX_SENSITIVITY * RAW_ACCEL_MULTIPLIER, 0.25, 2.0)
+local function getSensitivityFactor(): number
+	local dpiRatio = MOUSE_DPI / REFERENCE_DPI
+	-- موازنة محسوبة حتى لا يقتل معامل 0.17 سرعة تتبع الهدف
+	local rawFactor = dpiRatio * ROBLOX_SENSITIVITY * RAW_ACCEL_MULTIPLIER
+	return math.clamp(rawFactor * 3.2, 0.65, 2.2)
 end
 
 local function hasLineOfSight(origin: Vector3, targetPos: Vector3, targetCharacter: Model): boolean
@@ -157,20 +134,17 @@ local function findBestTarget(camera: Camera): { character: Model, position: Vec
 		end
 
 		local distance = (pos - camPos).Magnitude
-
-		if distance <= MAX_DISTANCE and distance > 0.01 then
+		if distance <= MAX_DISTANCE and distance > 0.05 then
 			local screenPoint, onScreen = camera:WorldToViewportPoint(pos)
 			if onScreen and screenPoint.Z > 0 then
 				local screenPos2D = Vector2.new(screenPoint.X, screenPoint.Y)
 				local fovDist = (screenPos2D - screenCenter).Magnitude
 
-				if fovDist <= FOV_RADIUS_PIXELS then
-					if hasLineOfSight(camPos, pos, character) then
-						local score = fovDist + (distance * 0.25)
-						if score < bestScore then
-							bestScore = score
-							bestTarget = { character = character, position = pos }
-						end
+				if fovDist <= FOV_RADIUS_PIXELS and hasLineOfSight(camPos, pos, character) then
+					local score = fovDist + (distance * 0.2)
+					if score < bestScore then
+						bestScore = score
+						bestTarget = { character = character, position = pos }
 					end
 				end
 			end
@@ -180,29 +154,6 @@ local function findBestTarget(camera: Camera): { character: Model, position: Vec
 	return bestTarget
 end
 
-local function applyCameraRotation(camera: Camera, targetRotation: CFrame)
-	local dist = (camera.CFrame.Position - camera.Focus.Position).Magnitude
-	if dist < FIRST_PERSON_DIST then
-		camera.CFrame = CFrame.new(camera.CFrame.Position) * targetRotation.Rotation
-	else
-		camera.CFrame = CFrame.new(camera.Focus.Position) * targetRotation.Rotation * CFrame.new(0, 0, dist)
-	end
-end
-
-local function hookCharacter(character: Model)
-	resetCameraSmoothingState()
-	local humanoid = character:WaitForChild("Humanoid", 10)
-	if humanoid then
-		humanoid.Died:Connect(resetCameraSmoothingState)
-	end
-end
-
-if player.Character then
-	hookCharacter(player.Character)
-end
-player.CharacterAdded:Connect(hookCharacter)
-
--- زر K للتبديل، وزر P مقروء بدون أي وظيفة
 UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessedEvent: boolean)
 	if gameProcessedEvent then
 		return
@@ -211,73 +162,47 @@ UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessedEv
 	if input.KeyCode == TOGGLE_KEY then
 		isTrackingEnabled = not isTrackingEnabled
 		if not isTrackingEnabled then
-			resetCameraSmoothingState()
+			smoothedLook = nil
 		end
 	elseif input.KeyCode == RESERVED_NOOP_KEY then
 		return
 	end
 end)
 
-RunService:BindToRenderStep("UnifiedTargetTracker", Enum.RenderPriority.Camera.Value + 1, function(dt: number)
+RunService:BindToRenderStep("DirectTargetAim", Enum.RenderPriority.Camera.Value + 1, function(dt: number)
 	local camera = getCamera()
-	if not camera then
+	if not camera or not isTrackingEnabled then
+		smoothedLook = nil
 		return
-	end
-
-	if not isTrackingEnabled or not isPlayerAlive(player) or camera.CameraType == Enum.CameraType.Scriptable then
-		resetCameraSmoothingState()
-		lastCameraType = camera.CameraType
-		return
-	end
-
-	if lastCameraType ~= camera.CameraType then
-		lastCameraType = camera.CameraType
-		smoothedRotation = camera.CFrame.Rotation
-		lastAppliedPos = camera.CFrame.Position
-		return
-	end
-
-	local currentCFrame = camera.CFrame
-	if not smoothedRotation then
-		smoothedRotation = currentCFrame.Rotation
-		lastAppliedPos = currentCFrame.Position
-		return
-	end
-
-	if lastAppliedPos and (currentCFrame.Position - lastAppliedPos).Magnitude > POSITION_RESET_STUDS then
-		smoothedRotation = currentCFrame.Rotation
-		lastAppliedPos = currentCFrame.Position
 	end
 
 	local best = findBestTarget(camera)
 	if not best then
-		smoothedRotation = currentCFrame.Rotation
-		lastAppliedPos = currentCFrame.Position
+		smoothedLook = nil
 		return
 	end
 
-	local safeDt = math.min(dt, MAX_DT)
-	local sensScale = getSensitivityScale()
+	local camPos = camera.CFrame.Position
+	local desiredLook = (best.position - camPos).Unit
+	local currentLook = smoothedLook or camera.CFrame.LookVector
 
-	-- حساب اتجاه الهدف بدقة أعلى
-	local desiredLook = CFrame.lookAt(currentCFrame.Position, best.position)
-	local aimAlpha = math.clamp(1 - math.exp(-BASE_SMOOTHNESS * sensScale * safeDt), 0, 1)
-	local aimedRotation = currentCFrame.Rotation:Slerp(desiredLook.Rotation, aimAlpha)
-
-	-- تقوية منع الهزة عبر Smoothstep و Slerp
-	local dot = math.clamp(smoothedRotation.LookVector:Dot(aimedRotation.LookVector), -1, 1)
+	local dot = math.clamp(currentLook:Dot(desiredLook), -1, 1)
 	local angleDeg = math.deg(math.acos(dot))
 
-	if angleDeg > MAX_LAG_DEGREES then
-		smoothedRotation = aimedRotation
+	local safeDt = math.min(dt, MAX_DT)
+	local speedMultiplier = getSensitivityFactor()
+	if angleDeg > SNAP_ANGLE_DEG then
+		speedMultiplier *= 2.2
 	end
 
-	local rawT = math.clamp(angleDeg / JITTER_THRESHOLD_DEG, 0, 1)
-	local smoothT = rawT * rawT * (3 - 2 * rawT)
-	local jitterSpeed = JITTER_BASE_SMOOTH + (JITTER_FAST_SMOOTH - JITTER_BASE_SMOOTH) * smoothT
-	local jitterAlpha = math.clamp(1 - math.exp(-jitterSpeed * safeDt), 0, 1)
+	local alpha = math.clamp(1 - math.exp(-TRACKING_SPEED * speedMultiplier * safeDt), 0, 1)
+	local nextLook = currentLook:Lerp(desiredLook, alpha)
+	if nextLook.Magnitude < 1e-4 then
+		nextLook = desiredLook
+	else
+		nextLook = nextLook.Unit
+	end
 
-	smoothedRotation = smoothedRotation:Slerp(aimedRotation, jitterAlpha)
-	applyCameraRotation(camera, smoothedRotation)
-	lastAppliedPos = camera.CFrame.Position
+	smoothedLook = nextLook
+	camera.CFrame = CFrame.lookAt(camPos, camPos + nextLook)
 end)
