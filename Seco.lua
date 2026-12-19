@@ -46,19 +46,19 @@ local CONFIG = {
 
 	-- Rotation feel: fast for real turns, smooth for tiny corrections
 	BaseSpeed        = 9,           -- small-angle smoothing (anti-jitter)
-	FastSpeed        = 70,          -- large-angle response (fights / tracking)
+	FastSpeed        = 95,          -- large-angle response (fights / tracking)
 	JitterThresholdDeg = 5,         -- angle where the curve reaches FastSpeed
-	AssistStrength   = 0.65,
-	BlendDegPerSec   = 560,         -- الدمج: hard cap on correction speed (degrees/second)
-	PointSmooth      = 7.0,         -- low-pass filter on the aim point
+	AssistStrength   = 0.8,
+	BlendDegPerSec   = 720,         -- الدمج: hard cap on correction speed (degrees/second)
+	PointSmooth      = 6.5,         -- low-pass filter on the aim point
 	AttackTime       = 0.10,
 	ReleaseTime      = 0.06,
 	DeadzoneDegrees  = 0.6,
-	SwitchHysteresis = 1.25,
+	SwitchHysteresis = 1.35,        -- candidate must be ~26% better before the lock switches
 
 	-- Fire behavior: keep assisting while shooting instead of fully dropping
 	PauseWhileFiring = true,
-	FireAssistScale  = 0.8,
+	FireAssistScale  = 0.9,
 
 	-- Parts
 	LockPartName     = "Head",
@@ -145,10 +145,11 @@ end
 local function lockTarget(model: Model, part: BasePart)
 	currentTarget = model
 	lockedPart    = part
-	smoothedPoint = part.Position
-	prevPartPos   = part.Position
-	velSmooth     = Vector3.zero
-	graceTimer    = CONFIG.ReleaseTime
+	-- Keep the smoothed point when switching between targets; glide, don't snap.
+	if not smoothedPoint then smoothedPoint = part.Position end
+	prevPartPos = part.Position
+	velSmooth   = Vector3.zero
+	graceTimer  = CONFIG.ReleaseTime
 end
 
 local function clearLock()
@@ -189,10 +190,11 @@ local function chooseTarget(camera: Camera)
 		end
 	end
 
-	-- Keep current lock unless a candidate is clearly better (anti-flap).
+	-- Keep current lock unless the best candidate is clearly better (anti-flap).
+	-- Lower score = better; switch only when bestScore <= currentScore / hysteresis.
 	if currentTarget and lockedPart then
 		local currentScore = scoreTarget(camera, currentTarget, lockedPart)
-		if currentScore and bestScore >= currentScore * CONFIG.SwitchHysteresis then
+		if currentScore and bestScore >= currentScore / CONFIG.SwitchHysteresis then
 			return
 		end
 	end
@@ -217,7 +219,8 @@ local function onRenderStep(dt: number)
 	local rampTime = desiredStrength > strength and CONFIG.AttackTime or CONFIG.ReleaseTime
 	strength += (desiredStrength - strength) * math.clamp(dt / math.max(rampTime, 1e-4), 0, 1)
 
-	-- 2) Lock maintenance with short grace and hysteresis.
+	-- 2) Lock maintenance: short grace while invalid; evaluate candidates each frame
+	--    so two targets in the FOV do not freeze the current lock.
 	if wantsOn then
 		if currentTarget and lockedPart then
 			if lockedStillValid(camera) then
@@ -227,7 +230,7 @@ local function onRenderStep(dt: number)
 				if graceTimer <= 0 then clearLock() end
 			end
 		end
-		if not currentTarget then chooseTarget(camera) end
+		chooseTarget(camera)
 	end
 
 	if strength <= 0.001 or not lockedPart then return end
