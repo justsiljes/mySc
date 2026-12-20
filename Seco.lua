@@ -1,4 +1,9 @@
 --!strict
+--[[
+	AimAssist (single-file LocalScript)
+	Paste into: StarterPlayer > StarterPlayerScripts > LocalScript
+]]
+
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -52,9 +57,9 @@ local Config: ConfigTable = {
 
 	AimAssist = {
 		ToggleKey = Enum.KeyCode.K,
-		StartToggledOn = false,
-		ConeFullAngleDeg = 145,
-		MaxRange = 650,
+		StartToggledOn = true,
+		ConeFullAngleDeg = 150,
+		MaxRange = 800,
 		ScanInterval = 1 / 60,
 		AngleWeight = 0.72,
 		DistanceWeight = 0.28,
@@ -63,23 +68,23 @@ local Config: ConfigTable = {
 		CoverGraceTime = 0.55,
 		HeadOffsetY = 0.35,
 		CheckMuzzlePath = true,
-		MuzzleNames = { "Muzzle", "Barrel", "FirePoint", "GunMuzzle", "Tip" },
+		MuzzleNames = { "Muzzle", "Barrel", "FirePoint", "GunMuzzle", "Tip", "Handle" },
 		TeamCheck = false,
 		TargetTag = "AimAssistTarget",
 		AimPartNames = { "Head", "UpperTorso", "Torso", "HumanoidRootPart" },
 		RequireAimHold = false,
 		AimHoldInputs = { Enum.UserInputType.MouseButton2, Enum.KeyCode.ButtonL2 },
-		InputSuppression = 0.65,
-		MouseDeltaFull = 11,
-		EngageResponsiveness = 14,
+		InputSuppression = 0.55,
+		MouseDeltaFull = 12,
+		EngageResponsiveness = 16,
 		MaxFrameDt = 1 / 15,
 		Smoothing = {
-			Responsiveness = 16,
-			DeadzoneDeg = 0.45, -- أدق لتقليل انحراف الطلقة
-			SoftZoneDeg = 3.2,
-			CurvePower = 1.55,
-			EdgeFalloff = 0.35,
-			MaxTurnRateDegPerSec = 280,
+			Responsiveness = 18,
+			DeadzoneDeg = 0.35,
+			SoftZoneDeg = 3.0,
+			CurvePower = 1.5,
+			EdgeFalloff = 0.3,
+			MaxTurnRateDegPerSec = 300,
 		},
 	},
 }
@@ -115,12 +120,12 @@ type Step = {
 function SmoothingModule.newConfig(overrides: PartialSmoothConfig?): SmoothConfig
 	local o: PartialSmoothConfig = overrides or {}
 	return {
-		Responsiveness = o.Responsiveness or 16,
-		DeadzoneRad = o.DeadzoneRad or math.rad(0.45),
-		SoftZoneRad = o.SoftZoneRad or math.rad(3.2),
-		CurvePower = o.CurvePower or 1.55,
-		EdgeFalloff = o.EdgeFalloff or 0.35,
-		MaxTurnRateRad = o.MaxTurnRateRad or math.rad(280),
+		Responsiveness = o.Responsiveness or 18,
+		DeadzoneRad = o.DeadzoneRad or math.rad(0.35),
+		SoftZoneRad = o.SoftZoneRad or math.rad(3.0),
+		CurvePower = o.CurvePower or 1.5,
+		EdgeFalloff = o.EdgeFalloff or 0.3,
+		MaxTurnRateRad = o.MaxTurnRateRad or math.rad(300),
 		MaxDt = o.MaxDt or (1 / 15),
 	}
 end
