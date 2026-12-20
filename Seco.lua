@@ -77,7 +77,6 @@ local Config: ConfigTable = {
 		ToggleKey = Enum.KeyCode.K,
 		StartToggledOn = false,
 		ConeFullAngleDeg = 140,
-		MaxRange = 600,
 		MaxRange = 601,
 		ScanInterval = 1 / 30,
 		AngleWeight = 0.65,
