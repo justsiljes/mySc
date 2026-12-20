@@ -24,8 +24,10 @@ type AimAssistSettings = {
 	DistanceWeight: number,
 	StickyMultiplier: number,
 	RequireOnScreen: boolean,
-	CoverGraceTime: number, -- مهلة قصيرة (بالثواني) إذا رجع الخصم للكفر ثم خرج فوراً
-	HeadOffsetY: number, -- إزاحة للأعلى لتفادي إصابة أسفل الرأس
+	CoverGraceTime: number,
+	HeadOffsetY: number,
+	CheckMuzzlePath: boolean,
+	MuzzleNames: { string },
 	TeamCheck: boolean,
 	TargetTag: string,
 	AimPartNames: { string },
@@ -51,31 +53,33 @@ local Config: ConfigTable = {
 	AimAssist = {
 		ToggleKey = Enum.KeyCode.K,
 		StartToggledOn = true,
-		ConeFullAngleDeg = 140,
+		ConeFullAngleDeg = 145,
 		MaxRange = 650,
 		ScanInterval = 1 / 60,
-		AngleWeight = 0.7,
-		DistanceWeight = 0.3,
-		StickyMultiplier = 0.7,
+		AngleWeight = 0.72,
+		DistanceWeight = 0.28,
+		StickyMultiplier = 0.65,
 		RequireOnScreen = false,
-		CoverGraceTime = 0.55, -- يغطي خروج ودخول سريع خلال أقل من ثانية
-		HeadOffsetY = 0.35, -- ارفعها أو قللها حسب شكل الشخصيات في مابك
+		CoverGraceTime = 0.55,
+		HeadOffsetY = 0.35,
+		CheckMuzzlePath = true,
+		MuzzleNames = { "Muzzle", "Barrel", "FirePoint", "GunMuzzle", "Tip" },
 		TeamCheck = false,
 		TargetTag = "AimAssistTarget",
 		AimPartNames = { "Head", "UpperTorso", "Torso", "HumanoidRootPart" },
 		RequireAimHold = false,
 		AimHoldInputs = { Enum.UserInputType.MouseButton2, Enum.KeyCode.ButtonL2 },
-		InputSuppression = 0.75, -- يخفف السحب أكثر عندما تحرك الماوس لتقليل الهزة
-		MouseDeltaFull = 10,
-		EngageResponsiveness = 12,
+		InputSuppression = 0.65,
+		MouseDeltaFull = 11,
+		EngageResponsiveness = 14,
 		MaxFrameDt = 1 / 15,
 		Smoothing = {
-			Responsiveness = 13,
-			DeadzoneDeg = 0.85, -- منطقة استقرار تمنع الهزة بعد الوصول للهدف
-			SoftZoneDeg = 4.5, -- تدرج أنعم قرب المركز
-			CurvePower = 1.65,
-			EdgeFalloff = 0.45,
-			MaxTurnRateDegPerSec = 220,
+			Responsiveness = 16,
+			DeadzoneDeg = 0.45, -- أدق لتقليل انحراف الطلقة
+			SoftZoneDeg = 3.2,
+			CurvePower = 1.55,
+			EdgeFalloff = 0.35,
+			MaxTurnRateDegPerSec = 280,
 		},
 	},
 }
@@ -111,12 +115,12 @@ type Step = {
 function SmoothingModule.newConfig(overrides: PartialSmoothConfig?): SmoothConfig
 	local o: PartialSmoothConfig = overrides or {}
 	return {
-		Responsiveness = o.Responsiveness or 13,
-		DeadzoneRad = o.DeadzoneRad or math.rad(0.85),
-		SoftZoneRad = o.SoftZoneRad or math.rad(4.5),
-		CurvePower = o.CurvePower or 1.65,
-		EdgeFalloff = o.EdgeFalloff or 0.45,
-		MaxTurnRateRad = o.MaxTurnRateRad or math.rad(220),
+		Responsiveness = o.Responsiveness or 16,
+		DeadzoneRad = o.DeadzoneRad or math.rad(0.45),
+		SoftZoneRad = o.SoftZoneRad or math.rad(3.2),
+		CurvePower = o.CurvePower or 1.55,
+		EdgeFalloff = o.EdgeFalloff or 0.35,
+		MaxTurnRateRad = o.MaxTurnRateRad or math.rad(280),
 		MaxDt = o.MaxDt or (1 / 15),
 	}
 end
@@ -199,6 +203,7 @@ local holdInputs: { [EnumItem]: boolean } = {}
 
 local running = false
 local currentTarget: Target? = nil
+local currentAimPoint: Vector3? = nil
 local lastVisibleTime = 0
 local engagement = 0
 local scanTimer = 0
@@ -207,6 +212,15 @@ local assistToggled = false
 local manualInput = 0
 local touchActivity = 0
 
+local function syncAimPoint(point: Vector3?)
+	currentAimPoint = point
+	_G.AimAssistAimPoint = point
+end
+
+function AimAssist.GetAimPoint(): Vector3?
+	return currentAimPoint
+end
+
 local function track(conn: RBXScriptConnection)
 	table.insert(connections, conn)
 end
@@ -214,6 +228,7 @@ end
 local function clearTarget()
 	currentTarget = nil
 	engagement = 0
+	syncAimPoint(nil)
 end
 
 local function resetState()
@@ -226,19 +241,30 @@ local function resetState()
 	touchActivity = 0
 end
 
-local function updateRayFilter()
-	local character = localPlayer.Character
-	rayParams.FilterDescendantsInstances = if character then { character } else {}
-end
-
-local function getAimPart(model: Model): BasePart?
-	for _, name in cfg.AimPartNames do
-		local part = model:FindFirstChild(name)
-		if part and part:IsA("BasePart") then
-			return part
+local function findMuzzlePosition(character: Model?): Vector3?
+	if not character then
+		return nil
+	end
+	local tool = character:FindFirstChildOfClass("Tool")
+	if not tool then
+		return nil
+	end
+	for _, name in cfg.MuzzleNames do
+		local found = tool:FindFirstChild(name, true)
+		if found then
+			if found:IsA("Attachment") then
+				return found.WorldPosition
+			elseif found:IsA("BasePart") then
+				return found.Position
+			end
 		end
 	end
 	return nil
+end
+
+local function updateRayFilter()
+	local character = localPlayer.Character
+	rayParams.FilterDescendantsInstances = if character then { character } else {}
 end
 
 local function getAimWorldPosition(part: BasePart): Vector3
@@ -246,6 +272,48 @@ local function getAimWorldPosition(part: BasePart): Vector3
 		return part.Position + Vector3.new(0, cfg.HeadOffsetY, 0)
 	end
 	return part.Position
+end
+
+local function rayClearToModel(origin: Vector3, worldPos: Vector3, model: Model): boolean
+	local dir = worldPos - origin
+	if dir.Magnitude <= 1e-4 then
+		return true
+	end
+	local result = Workspace:Raycast(origin, dir, rayParams)
+	return result == nil or result.Instance:IsDescendantOf(model)
+end
+
+local function isPartClear(camOrigin: Vector3, muzzleOrigin: Vector3?, worldPos: Vector3, model: Model): (boolean, boolean)
+	local camClear = rayClearToModel(camOrigin, worldPos, model)
+	if not cfg.CheckMuzzlePath or muzzleOrigin == nil then
+		return camClear, camClear
+	end
+	local muzzleClear = rayClearToModel(muzzleOrigin, worldPos, model)
+	return camClear, camClear and muzzleClear
+end
+
+local function pickBestAimPart(model: Model, camOrigin: Vector3, muzzleOrigin: Vector3?): (BasePart?, boolean)
+	local fallbackPart: BasePart? = nil
+	local fallbackAnyClear = false
+
+	for _, name in cfg.AimPartNames do
+		local part = model:FindFirstChild(name)
+		if part and part:IsA("BasePart") then
+			local pos = getAimWorldPosition(part)
+			local camClear, bothClear = isPartClear(camOrigin, muzzleOrigin, pos, model)
+			if bothClear then
+				return part, true
+			end
+			if camClear and fallbackPart == nil then
+				fallbackPart = part
+				fallbackAnyClear = true
+			elseif fallbackPart == nil then
+				fallbackPart = part
+			end
+		end
+	end
+
+	return fallbackPart, fallbackAnyClear
 end
 
 local function isAlive(model: Model): boolean
@@ -295,17 +363,12 @@ local function gatherCandidateModels(): { Model }
 	return models
 end
 
-local function hasLineOfSight(origin: Vector3, worldPos: Vector3, model: Model): boolean
-	local result = Workspace:Raycast(origin, worldPos - origin, rayParams)
-	return result == nil or result.Instance:IsDescendantOf(model)
-end
-
 local function isOnScreen(cam: Camera, position: Vector3): boolean
 	local _, onScreen = cam:WorldToViewportPoint(position)
 	return onScreen
 end
 
-local function scanForTarget(cam: Camera, now: number): Target?
+local function scanForTarget(cam: Camera, muzzleOrigin: Vector3?, now: number): Target?
 	local camCFrame = cam.CFrame
 	local origin = camCFrame.Position
 	local look = camCFrame.LookVector
@@ -315,28 +378,32 @@ local function scanForTarget(cam: Camera, now: number): Target?
 	local current = currentTarget
 
 	for _, model in gatherCandidateModels() do
-		local part = if isAlive(model) then getAimPart(model) else nil
-		if part then
-			local aimPos = getAimWorldPosition(part)
-			local offset = aimPos - origin
-			local distance = offset.Magnitude
-			if distance > 1e-3 and distance <= cfg.MaxRange then
-				local angle = math.acos(math.clamp(look:Dot(offset / distance), -1, 1))
-				local visible = hasLineOfSight(origin, aimPos, model)
-				local withinGrace = (current ~= nil and current.Model == model)
-					and ((now - lastVisibleTime) <= cfg.CoverGraceTime)
+		if isAlive(model) then
+			local part, isClear = pickBestAimPart(model, origin, muzzleOrigin)
+			if part then
+				local aimPos = getAimWorldPosition(part)
+				local offset = aimPos - origin
+				local distance = offset.Magnitude
+				if distance > 1e-3 and distance <= cfg.MaxRange then
+					local angle = math.acos(math.clamp(look:Dot(offset / distance), -1, 1))
+					local withinGrace = (current ~= nil and current.Model == model)
+						and ((now - lastVisibleTime) <= cfg.CoverGraceTime)
 
-				if angle <= halfCone
-					and (not cfg.RequireOnScreen or isOnScreen(cam, aimPos))
-					and (visible or withinGrace)
-				then
-					local score = cfg.AngleWeight * (angle / halfCone) + cfg.DistanceWeight * (distance / cfg.MaxRange)
-					if current and current.Model == model then
-						score *= cfg.StickyMultiplier
-					end
-					if score < bestScore then
-						bestScore = score
-						best = { Model = model, Part = part }
+					if angle <= halfCone
+						and (not cfg.RequireOnScreen or isOnScreen(cam, aimPos))
+						and (isClear or withinGrace)
+					then
+						local score = cfg.AngleWeight * (angle / halfCone) + cfg.DistanceWeight * (distance / cfg.MaxRange)
+						if not isClear then
+							score += 0.25
+						end
+						if current and current.Model == model then
+							score *= cfg.StickyMultiplier
+						end
+						if score < bestScore then
+							bestScore = score
+							best = { Model = model, Part = part }
+						end
 					end
 				end
 			end
@@ -357,7 +424,6 @@ local function pollManualInput(dt: number): number
 	touchActivity *= math.exp(-8 * dt)
 	raw = math.max(raw, touchActivity)
 
-	-- تلاشي أسرع لإدخال الماوس حتى لا يبقى أثر حركة اليد يسبب تذبذباً
 	manualInput = math.max(math.clamp(raw, 0, 1), manualInput * math.exp(-12 * dt))
 	return manualInput
 end
@@ -372,6 +438,7 @@ end
 local function onRender(rawDt: number)
 	local cam = camera
 	if not running or cam == nil then
+		syncAimPoint(nil)
 		return
 	end
 
@@ -390,13 +457,16 @@ local function onRender(rawDt: number)
 		return
 	end
 
+	local muzzleOrigin = findMuzzlePosition(character)
+
 	if currentTarget then
 		local t = currentTarget
 		if not isAlive(t.Model) or t.Part.Parent == nil then
 			clearTarget()
 		else
 			local aimPos = getAimWorldPosition(t.Part)
-			if hasLineOfSight(cam.CFrame.Position, aimPos, t.Model) then
+			local _, isClear = isPartClear(cam.CFrame.Position, muzzleOrigin, aimPos, t.Model)
+			if isClear then
 				lastVisibleTime = now
 			elseif (now - lastVisibleTime) > cfg.CoverGraceTime then
 				clearTarget()
@@ -407,7 +477,7 @@ local function onRender(rawDt: number)
 	scanTimer += dt
 	if scanTimer >= cfg.ScanInterval then
 		scanTimer = 0
-		local found = scanForTarget(cam, now)
+		local found = scanForTarget(cam, muzzleOrigin, now)
 		if found == nil then
 			clearTarget()
 		elseif currentTarget == nil or currentTarget.Model ~= found.Model then
@@ -419,12 +489,15 @@ local function onRender(rawDt: number)
 
 	local target = currentTarget
 	if target == nil then
+		syncAimPoint(nil)
 		return
 	end
 
+	local aimPos = getAimWorldPosition(target.Part)
+	syncAimPoint(aimPos)
+
 	engagement += (1 - engagement) * SmoothingModule.damp(cfg.EngageResponsiveness, dt)
 
-	local aimPos = getAimWorldPosition(target.Part)
 	local yawErr, pitchErr = SmoothingModule.angularError(cam.CFrame, aimPos)
 	local strength = engagement * (1 - cfg.InputSuppression * input)
 	local step = SmoothingModule.computeStep(yawErr, pitchErr, dt, smoothing, halfCone, strength)
