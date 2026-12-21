@@ -10,6 +10,15 @@ local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local Workspace = game:GetService("Workspace")
 
+type SmoothingSettings = {
+	Responsiveness: number,
+	DeadzoneDeg: number,
+	SoftZoneDeg: number,
+	CurvePower: number,
+	EdgeFalloff: number,
+	MaxTurnRateDegPerSec: number,
+}
+
 type AimAssistSettings = {
 	ToggleKey: Enum.KeyCode,
 	StartToggledOn: boolean,
@@ -29,7 +38,11 @@ type AimAssistSettings = {
 	AimPartNames: { string },
 	RequireAimHold: boolean,
 	AimHoldInputs: { EnumItem },
+	InputSuppression: number,
+	MouseDeltaFull: number,
+	EngageResponsiveness: number,
 	MaxFrameDt: number,
+	Smoothing: SmoothingSettings,
 }
 
 type ConfigTable = {
@@ -61,9 +74,117 @@ local Config: ConfigTable = {
 		AimPartNames = { "Head" },
 		RequireAimHold = false,
 		AimHoldInputs = { Enum.UserInputType.MouseButton2, Enum.KeyCode.ButtonL2 },
+		InputSuppression = 0.55,
+		MouseDeltaFull = 12,
+		EngageResponsiveness = 18,
 		MaxFrameDt = 1 / 15,
+		Smoothing = {
+			Responsiveness = 22, -- سريع وقوي لكنه منعم بدون قفز لحظي
+			DeadzoneDeg = 0.55, -- يمنع الهزة بعد الوصول للرأس
+			SoftZoneDeg = 3.2, -- يبطئ الاقتراب النهائي بسلاسة
+			CurvePower = 1.6,
+			EdgeFalloff = 0.2,
+			MaxTurnRateDegPerSec = 420,
+		},
 	},
 }
+
+local SmoothingModule = {}
+
+type SmoothConfig = {
+	Responsiveness: number,
+	DeadzoneRad: number,
+	SoftZoneRad: number,
+	CurvePower: number,
+	EdgeFalloff: number,
+	MaxTurnRateRad: number,
+	MaxDt: number,
+}
+
+type PartialSmoothConfig = {
+	Responsiveness: number?,
+	DeadzoneRad: number?,
+	SoftZoneRad: number?,
+	CurvePower: number?,
+	EdgeFalloff: number?,
+	MaxTurnRateRad: number?,
+	MaxDt: number?,
+}
+
+type Step = {
+	Yaw: number,
+	Pitch: number,
+	Magnitude: number,
+}
+
+function SmoothingModule.newConfig(overrides: PartialSmoothConfig?): SmoothConfig
+	local o: PartialSmoothConfig = overrides or {}
+	return {
+		Responsiveness = o.Responsiveness or 22,
+		DeadzoneRad = o.DeadzoneRad or math.rad(0.55),
+		SoftZoneRad = o.SoftZoneRad or math.rad(3.2),
+		CurvePower = o.CurvePower or 1.6,
+		EdgeFalloff = o.EdgeFalloff or 0.2,
+		MaxTurnRateRad = o.MaxTurnRateRad or math.rad(420),
+		MaxDt = o.MaxDt or (1 / 15),
+	}
+end
+
+function SmoothingModule.clampDt(dt: number, maxDt: number): number
+	if dt ~= dt or dt <= 0 then
+		return 0
+	end
+	return math.min(dt, maxDt)
+end
+
+function SmoothingModule.damp(responsiveness: number, dt: number): number
+	return 1 - math.exp(-math.max(responsiveness, 0) * math.max(dt, 0))
+end
+
+function SmoothingModule.ease(t: number, power: number): number
+	return math.clamp(t, 0, 1) ^ math.max(power, 1)
+end
+
+function SmoothingModule.angularError(cameraCFrame: CFrame, worldPoint: Vector3): (number, number)
+	local p = cameraCFrame:PointToObjectSpace(worldPoint)
+	local horizontal = math.sqrt(p.X * p.X + p.Z * p.Z)
+	if horizontal < 1e-6 and math.abs(p.Y) < 1e-6 then
+		return 0, 0
+	end
+	return math.atan2(-p.X, -p.Z), math.atan2(p.Y, horizontal)
+end
+
+function SmoothingModule.computeStep(
+	yawError: number,
+	pitchError: number,
+	dt: number,
+	config: SmoothConfig,
+	coneHalfAngleRad: number,
+	strength: number
+): Step
+	local d = SmoothingModule.clampDt(dt, config.MaxDt)
+	local mag = math.sqrt(yawError * yawError + pitchError * pitchError)
+
+	if d <= 0 or mag ~= mag or mag <= config.DeadzoneRad or strength <= 0 then
+		return { Yaw = 0, Pitch = 0, Magnitude = 0 }
+	end
+
+	local effective = mag - config.DeadzoneRad
+	local ramp = SmoothingModule.ease(effective / math.max(config.SoftZoneRad, 1e-4), config.CurvePower)
+	local edge = math.clamp(mag / math.max(coneHalfAngleRad, 1e-4), 0, 1)
+	local falloff = 1 - config.EdgeFalloff * edge * edge
+
+	local step = effective
+		* SmoothingModule.damp(config.Responsiveness, d)
+		* ramp
+		* falloff
+		* math.clamp(strength, 0, 1)
+
+	step = math.min(step, config.MaxTurnRateRad * d, effective)
+
+	local scale = step / mag
+	return { Yaw = yawError * scale, Pitch = pitchError * scale, Magnitude = step }
+end
 
 local cfg = Config.AimAssist
 local AimAssist = {}
@@ -82,15 +203,19 @@ rayParams.FilterType = Enum.RaycastFilterType.Exclude
 rayParams.RespectCanCollide = true
 
 local halfCone = math.rad(cfg.ConeFullAngleDeg * 0.5)
+local smoothing: SmoothConfig = SmoothingModule.newConfig()
 local holdInputs: { [EnumItem]: boolean } = {}
 
 local running = false
 local currentTarget: Target? = nil
 local currentAimPoint: Vector3? = nil
 local lastVisibleTime = 0
+local engagement = 0
 local scanTimer = 0
 local aimHeld = false
 local assistToggled = false
+local manualInput = 0
+local touchActivity = 0
 
 local function syncAimPoint(point: Vector3?)
 	currentAimPoint = point
@@ -107,6 +232,7 @@ end
 
 local function clearTarget()
 	currentTarget = nil
+	engagement = 0
 	syncAimPoint(nil)
 end
 
@@ -116,6 +242,8 @@ local function resetState()
 	scanTimer = 0
 	aimHeld = false
 	assistToggled = cfg.StartToggledOn
+	manualInput = 0
+	touchActivity = 0
 end
 
 local function findMuzzlePosition(character: Model?): Vector3?
@@ -292,6 +420,29 @@ local function scanForTarget(cam: Camera, muzzleOrigin: Vector3?, now: number): 
 	return best
 end
 
+local function pollManualInput(dt: number): number
+	local raw = UserInputService:GetMouseDelta().Magnitude / cfg.MouseDeltaFull
+
+	for _, state in UserInputService:GetGamepadState(Enum.UserInputType.Gamepad1) do
+		if state.KeyCode == Enum.KeyCode.Thumbstick2 then
+			raw = math.max(raw, state.Position.Magnitude)
+		end
+	end
+
+	touchActivity *= math.exp(-8 * dt)
+	raw = math.max(raw, touchActivity)
+
+	manualInput = math.max(math.clamp(raw, 0, 1), manualInput * math.exp(-12 * dt))
+	return manualInput
+end
+
+local function applyRotation(cam: Camera, yaw: number, pitch: number)
+	local cf = cam.CFrame
+	local rotated = CFrame.fromAxisAngle(Vector3.yAxis, yaw) * cf.Rotation
+	rotated = CFrame.fromAxisAngle(rotated.RightVector, pitch) * rotated
+	cam.CFrame = CFrame.new(cf.Position) * rotated
+end
+
 local function onRender(rawDt: number)
 	local cam = camera
 	if not running or cam == nil then
@@ -299,12 +450,14 @@ local function onRender(rawDt: number)
 		return
 	end
 
-	local dt = if rawDt ~= rawDt or rawDt <= 0 then 0 else math.min(rawDt, cfg.MaxFrameDt)
+	local dt = SmoothingModule.clampDt(rawDt, cfg.MaxFrameDt)
 	if dt <= 0 then
 		return
 	end
 
 	local now = os.clock()
+	local input = pollManualInput(dt)
+
 	local character = localPlayer.Character
 	local myHumanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if myHumanoid == nil or myHumanoid.Health <= 0 or not isFeatureActive() then
@@ -334,6 +487,7 @@ local function onRender(rawDt: number)
 		if found ~= nil then
 			currentTarget = found
 			lastVisibleTime = now
+			engagement = 0.35
 		end
 	end
 
@@ -346,11 +500,30 @@ local function onRender(rawDt: number)
 	local aimPos = getAimWorldPosition(target.Part)
 	syncAimPoint(aimPos)
 
-	cam.CFrame = CFrame.lookAt(cam.CFrame.Position, aimPos)
+	engagement += (1 - engagement) * SmoothingModule.damp(cfg.EngageResponsiveness, dt)
+
+	local yawErr, pitchErr = SmoothingModule.angularError(cam.CFrame, aimPos)
+	local strength = engagement * (1 - cfg.InputSuppression * input)
+	local step = SmoothingModule.computeStep(yawErr, pitchErr, dt, smoothing, halfCone, strength)
+
+	if step.Magnitude > 0 then
+		applyRotation(cam, step.Yaw, step.Pitch)
+	end
 end
 
 function AimAssist.Init()
 	halfCone = math.rad(cfg.ConeFullAngleDeg * 0.5)
+
+	smoothing = SmoothingModule.newConfig({
+		Responsiveness = cfg.Smoothing.Responsiveness,
+		DeadzoneRad = math.rad(cfg.Smoothing.DeadzoneDeg),
+		SoftZoneRad = math.rad(cfg.Smoothing.SoftZoneDeg),
+		CurvePower = cfg.Smoothing.CurvePower,
+		EdgeFalloff = cfg.Smoothing.EdgeFalloff,
+		MaxTurnRateRad = math.rad(cfg.Smoothing.MaxTurnRateDegPerSec),
+		MaxDt = cfg.MaxFrameDt,
+	})
+
 	table.clear(holdInputs)
 	for _, item in cfg.AimHoldInputs do
 		holdInputs[item] = true
