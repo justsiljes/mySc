@@ -57,9 +57,9 @@ local Config: ConfigTable = {
 
 	AimAssist = {
 		ToggleKey = Enum.KeyCode.K,
-		StartToggledOn = true,
+		StartToggledOn = false,
 		ConeFullAngleDeg = 150,
-		MaxRange = 800,
+		MaxRange = 600,
 		ScanInterval = 1 / 60,
 		AngleWeight = 0.72,
 		DistanceWeight = 0.28,
