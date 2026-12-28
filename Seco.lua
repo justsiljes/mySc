@@ -1,12 +1,12 @@
 --!strict
 --[[
-	HeadBiasAimAssist (LocalScript -> StarterPlayer/StarterPlayerScripts)
+	HeadOnlyAimAssist (LocalScript -> StarterPlayer/StarterPlayerScripts)
 
 	Per-frame pipeline (runs just after the default camera update):
-	  1. Mouse delta -> px/s -> radial deadzone -> EMA -> intent
-	  2. Best target inside the FOV circle (alive, range, team, line of sight)
-	  3. Anchor = torso lerped toward head by speed * alignment * headBiasWeight
-	  4. Exponential camera pull, capped at maxPullSpeed degrees/second
+1. Mouse delta -> px/s -> radial deadzone -> EMA -> intent
+2. Best target whose Head is inside the FOV circle (alive, range, team, line of sight)
+3. Anchor = Head when visible (falls back to torso only if Head is occluded)
+4. Exponential camera pull, capped at maxPullSpeed degrees/second
 ]]
 
 local Players = game:GetService("Players")
@@ -64,7 +64,7 @@ local Config: AssistConfig = {
 
 	maxDistance = 600, -- studs
 	strength = 6, -- pull response rate (1/s); higher closes the gap faster
-	headBiasWeight = 0.7, -- 0 = torso only, 1 = can shift fully to the head
+	headBiasWeight = 1, -- 1 = full head targeting
 	mouseDeadzone = 15, -- px/s ignored as hand jitter
 	velocityThreshold = 900, -- px/s at which movement counts as a flick
 	smoothingAlpha = 0.35, -- EMA weight per 1/60 s (0..1); higher = less smoothing
@@ -77,7 +77,7 @@ local Config: AssistConfig = {
 ----------------------------------------------------------------------
 -- Internal constants
 ----------------------------------------------------------------------
-local BIND_NAME = "HeadBiasAimAssist"
+local BIND_NAME = "HeadOnlyAimAssist"
 local TOGGLE_DEBOUNCE = 0.2 -- seconds
 local PITCH_LIMIT = math.rad(80) -- same limit as the default camera
 local STATIONARY_SPEED = 5 -- px/s after deadzone and smoothing
@@ -86,6 +86,7 @@ local MAX_FOCUS_OFFSET = 200 -- studs; beyond this Focus is treated as unusable
 local EPSILON = 1e-4
 
 -- Pull multiplier per intent. A flick is damped so it doesn't fight the player.
+-- Change Stationary to 1 if you want it to pull even when the mouse is still.
 local INTENT_PULL: { [Intent]: number } = {
 	Stationary = 0,
 	Tracking = 1,
@@ -104,7 +105,6 @@ local destroyed = false
 local lastToggleTime = -math.huge
 
 local smoothedVelocity = Vector2.zero
-local headBias = 0
 local pullScale = 0
 local currentCharacter: Model? = nil
 
@@ -264,8 +264,7 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 		end
 
 		local headScreen, headDistance = project(camera, head.Position, center)
-		local _, torsoDistance = project(camera, torso.Position, center)
-		local screenDistance = math.min(headDistance, torsoDistance)
+		local screenDistance = headDistance
 		if screenDistance > Config.fovRadiusPx then
 			continue
 		end
@@ -279,9 +278,9 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 		end
 
 		-- Raycasts run last, and only for candidates that could win.
-		local torsoVisible = isVisible(origin, torso, character)
 		local headVisible = isVisible(origin, head, character)
-		if not torsoVisible and not headVisible then
+		local torsoVisible = isVisible(origin, torso, character)
+		if not headVisible and not torsoVisible then
 			continue
 		end
 
@@ -300,34 +299,13 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 end
 
 ----------------------------------------------------------------------
--- 3. Head bias
+-- 3. Head-only anchor
 ----------------------------------------------------------------------
-local function computeAnchor(target: Target, speed: number, center: Vector2, dt: number): Vector3
-	local speedFactor = math.clamp(speed / math.max(Config.velocityThreshold, 1), 0, 1)
-
-	-- 1 = mouse moving straight at the head, 0 = sideways or away from it.
-	local alignment = 0
-	local toHead = target.headScreen - center
-	if speed > EPSILON then
-		if toHead.Magnitude > 1 then
-			alignment = math.max(0, smoothedVelocity.Unit:Dot(toHead.Unit))
-		else
-			alignment = 1 -- crosshair is already on the head
-		end
+local function computeAnchor(target: Target, _speed: number, _center: Vector2, _dt: number): Vector3
+	if target.headVisible then
+		return target.head.Position
 	end
-
-	local desiredBias = math.clamp(speedFactor * alignment * Config.headBiasWeight, 0, 1)
-	headBias += (desiredBias - headBias) * emaWeight(dt)
-
-	-- If only one of the two parts is exposed, aim at that one.
-	local bias = headBias
-	if not target.headVisible then
-		bias = 0
-	elseif not target.torsoVisible then
-		bias = 1
-	end
-
-	return target.torso.Position:Lerp(target.head.Position, bias)
+	return target.torso.Position
 end
 
 ----------------------------------------------------------------------
@@ -383,7 +361,6 @@ end
 ----------------------------------------------------------------------
 local function clearTarget()
 	currentCharacter = nil
-	headBias = 0
 	pullScale = 0
 	updateOverlay(false)
 end
@@ -417,7 +394,6 @@ local function onRenderStep(rawDt: number)
 
 	if target.character ~= currentCharacter then
 		currentCharacter = target.character
-		headBias = 0
 	end
 	updateOverlay(true)
 
