@@ -1,601 +1,503 @@
 --!strict
 --[[
-	AimAssist (single-file LocalScript)
-	Paste into: StarterPlayer > StarterPlayerScripts > LocalScript
+	HeadBiasAimAssist (LocalScript -> StarterPlayer/StarterPlayerScripts)
+
+	Per-frame pipeline (runs just after the default camera update):
+	  1. Mouse delta -> px/s -> radial deadzone -> EMA -> intent
+	  2. Best target inside the FOV circle (alive, range, team, line of sight)
+	  3. Anchor = torso lerped toward head by speed * alignment * headBiasWeight
+	  4. Exponential camera pull, capped at maxPullSpeed degrees/second
 ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local CollectionService = game:GetService("CollectionService")
 local Workspace = game:GetService("Workspace")
 
-type SmoothingSettings = {
-	Responsiveness: number,
-	DeadzoneDeg: number,
-	SoftZoneDeg: number,
-	CurvePower: number,
-	EdgeFalloff: number,
-	MaxTurnRateDegPerSec: number,
+----------------------------------------------------------------------
+-- Types
+----------------------------------------------------------------------
+type Intent = "Stationary" | "Tracking" | "Flicking"
+
+type AssistConfig = {
+	enabledByDefault: boolean,
+	toggleKey: Enum.KeyCode,
+	showFov: boolean,
+	fovRadiusPx: number,
+	fovColor: Color3,
+	fovActiveColor: Color3,
+	fovTransparency: number,
+	fovThickness: number,
+	maxDistance: number,
+	strength: number,
+	headBiasWeight: number,
+	mouseDeadzone: number,
+	velocityThreshold: number,
+	smoothingAlpha: number,
+	maxPullSpeed: number,
+	teamCheck: boolean,
+	wallCheck: boolean,
 }
 
-type AimAssistSettings = {
-	ToggleKey: Enum.KeyCode,
-	StartToggledOn: boolean,
-	ConeFullAngleDeg: number,
-	MaxRange: number,
-	ScanInterval: number,
-	AngleWeight: number,
-	DistanceWeight: number,
-	StickyMultiplier: number,
-	RequireOnScreen: boolean,
-	CoverGraceTime: number,
-	HeadOffsetY: number,
-	CheckMuzzlePath: boolean,
-	MuzzleNames: { string },
-	TeamCheck: boolean,
-	TargetTag: string,
-	AimPartNames: { string },
-	RequireAimHold: boolean,
-	AimHoldInputs: { EnumItem },
-	InputSuppression: number,
-	MouseDeltaFull: number,
-	EngageResponsiveness: number,
-	MaxFrameDt: number,
-	Smoothing: SmoothingSettings,
+type Target = {
+	character: Model,
+	torso: BasePart,
+	head: BasePart,
+	torsoVisible: boolean,
+	headVisible: boolean,
+	headScreen: Vector2,
 }
 
-type ConfigTable = {
-	Features: { [string]: boolean },
-	AimAssist: AimAssistSettings,
+----------------------------------------------------------------------
+-- Configuration
+----------------------------------------------------------------------
+local Config: AssistConfig = {
+	enabledByDefault = false,
+	toggleKey = Enum.KeyCode.K,
+
+	showFov = true,
+	fovRadiusPx = 140,
+	fovColor = Color3.fromRGB(235, 235, 235), -- enabled, no target
+	fovActiveColor = Color3.fromRGB(80, 220, 130), -- enabled, target acquired
+	fovTransparency = 0.35, -- 0 = opaque, 1 = invisible
+	fovThickness = 1.5,
+
+	maxDistance = 600, -- studs
+	strength = 6, -- pull response rate (1/s); higher closes the gap faster
+	headBiasWeight = 0.7, -- 0 = torso only, 1 = can shift fully to the head
+	mouseDeadzone = 15, -- px/s ignored as hand jitter
+	velocityThreshold = 900, -- px/s at which movement counts as a flick
+	smoothingAlpha = 0.35, -- EMA weight per 1/60 s (0..1); higher = less smoothing
+	maxPullSpeed = 45, -- degrees/second hard cap
+
+	teamCheck = false,
+	wallCheck = true,
 }
 
-local Config: ConfigTable = {
-	Features = {
-		AimAssist = true,
-	},
+----------------------------------------------------------------------
+-- Internal constants
+----------------------------------------------------------------------
+local BIND_NAME = "HeadBiasAimAssist"
+local TOGGLE_DEBOUNCE = 0.2 -- seconds
+local PITCH_LIMIT = math.rad(80) -- same limit as the default camera
+local STATIONARY_SPEED = 5 -- px/s after deadzone and smoothing
+local STICKINESS = 0.8 -- current target's score multiplier; prevents flicker
+local MAX_FOCUS_OFFSET = 200 -- studs; beyond this Focus is treated as unusable
+local EPSILON = 1e-4
 
-	AimAssist = {
-		ToggleKey = Enum.KeyCode.K,
-		StartToggledOn = false,
-		ConeFullAngleDeg = 150,
-		MaxRange = 600,
-		ScanInterval = 1 / 60,
-		AngleWeight = 0.72,
-		DistanceWeight = 0.28,
-		StickyMultiplier = 0.65,
-		RequireOnScreen = false,
-		CoverGraceTime = 0.55,
-		HeadOffsetY = 0.35,
-		CheckMuzzlePath = true,
-		MuzzleNames = { "Muzzle", "Barrel", "FirePoint", "GunMuzzle", "Tip", "Handle" },
-		TeamCheck = false,
-		TargetTag = "AimAssistTarget",
-		AimPartNames = { "Head" },
-		RequireAimHold = false,
-		AimHoldInputs = { Enum.UserInputType.MouseButton2, Enum.KeyCode.ButtonL2 },
-		InputSuppression = 0.55,
-		MouseDeltaFull = 12,
-		EngageResponsiveness = 18,
-		MaxFrameDt = 1 / 15,
-		Smoothing = {
-			Responsiveness = 22, -- سريع وقوي لكنه منعم بدون قفز لحظي
-			DeadzoneDeg = 0.55, -- يمنع الهزة بعد الوصول للرأس
-			SoftZoneDeg = 3.2, -- يبطئ الاقتراب النهائي بسلاسة
-			CurvePower = 1.6,
-			EdgeFalloff = 0.2,
-			MaxTurnRateDegPerSec = 420,
-		},
-	},
+-- Pull multiplier per intent. A flick is damped so it doesn't fight the player.
+local INTENT_PULL: { [Intent]: number } = {
+	Stationary = 0,
+	Tracking = 1,
+	Flicking = 0.5,
 }
 
-local SmoothingModule = {}
+----------------------------------------------------------------------
+-- State
+----------------------------------------------------------------------
+local localPlayer = Players.LocalPlayer :: Player
+local playerGui = localPlayer:WaitForChild("PlayerGui") :: PlayerGui
 
-type SmoothConfig = {
-	Responsiveness: number,
-	DeadzoneRad: number,
-	SoftZoneRad: number,
-	CurvePower: number,
-	EdgeFalloff: number,
-	MaxTurnRateRad: number,
-	MaxDt: number,
-}
+local enabled = Config.enabledByDefault
+local bound = false
+local destroyed = false
+local lastToggleTime = -math.huge
 
-type PartialSmoothConfig = {
-	Responsiveness: number?,
-	DeadzoneRad: number?,
-	SoftZoneRad: number?,
-	CurvePower: number?,
-	EdgeFalloff: number?,
-	MaxTurnRateRad: number?,
-	MaxDt: number?,
-}
+local smoothedVelocity = Vector2.zero
+local headBias = 0
+local pullScale = 0
+local currentCharacter: Model? = nil
 
-type Step = {
-	Yaw: number,
-	Pitch: number,
-	Magnitude: number,
-}
-
-function SmoothingModule.newConfig(overrides: PartialSmoothConfig?): SmoothConfig
-	local o: PartialSmoothConfig = overrides or {}
-	return {
-		Responsiveness = o.Responsiveness or 22,
-		DeadzoneRad = o.DeadzoneRad or math.rad(0.55),
-		SoftZoneRad = o.SoftZoneRad or math.rad(3.2),
-		CurvePower = o.CurvePower or 1.6,
-		EdgeFalloff = o.EdgeFalloff or 0.2,
-		MaxTurnRateRad = o.MaxTurnRateRad or math.rad(420),
-		MaxDt = o.MaxDt or (1 / 15),
-	}
-end
-
-function SmoothingModule.clampDt(dt: number, maxDt: number): number
-	if dt ~= dt or dt <= 0 then
-		return 0
-	end
-	return math.min(dt, maxDt)
-end
-
-function SmoothingModule.damp(responsiveness: number, dt: number): number
-	return 1 - math.exp(-math.max(responsiveness, 0) * math.max(dt, 0))
-end
-
-function SmoothingModule.ease(t: number, power: number): number
-	return math.clamp(t, 0, 1) ^ math.max(power, 1)
-end
-
-function SmoothingModule.angularError(cameraCFrame: CFrame, worldPoint: Vector3): (number, number)
-	local p = cameraCFrame:PointToObjectSpace(worldPoint)
-	local horizontal = math.sqrt(p.X * p.X + p.Z * p.Z)
-	if horizontal < 1e-6 and math.abs(p.Y) < 1e-6 then
-		return 0, 0
-	end
-	return math.atan2(-p.X, -p.Z), math.atan2(p.Y, horizontal)
-end
-
-function SmoothingModule.computeStep(
-	yawError: number,
-	pitchError: number,
-	dt: number,
-	config: SmoothConfig,
-	coneHalfAngleRad: number,
-	strength: number
-): Step
-	local d = SmoothingModule.clampDt(dt, config.MaxDt)
-	local mag = math.sqrt(yawError * yawError + pitchError * pitchError)
-
-	if d <= 0 or mag ~= mag or mag <= config.DeadzoneRad or strength <= 0 then
-		return { Yaw = 0, Pitch = 0, Magnitude = 0 }
-	end
-
-	local effective = mag - config.DeadzoneRad
-	local ramp = SmoothingModule.ease(effective / math.max(config.SoftZoneRad, 1e-4), config.CurvePower)
-	local edge = math.clamp(mag / math.max(coneHalfAngleRad, 1e-4), 0, 1)
-	local falloff = 1 - config.EdgeFalloff * edge * edge
-
-	local step = effective
-		* SmoothingModule.damp(config.Responsiveness, d)
-		* ramp
-		* falloff
-		* math.clamp(strength, 0, 1)
-
-	step = math.min(step, config.MaxTurnRateRad * d, effective)
-
-	local scale = step / mag
-	return { Yaw = yawError * scale, Pitch = pitchError * scale, Magnitude = step }
-end
-
-local cfg = Config.AimAssist
-local AimAssist = {}
-AimAssist.Name = "AimAssist"
-AimAssist.Order = 100
-
-local RENDER_STEP_NAME = "AimAssist"
-
-type Target = { Model: Model, Part: BasePart }
-
-local localPlayer = Players.LocalPlayer
-local camera: Camera? = nil
 local connections: { RBXScriptConnection } = {}
+
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
-rayParams.RespectCanCollide = true
+rayParams.IgnoreWater = true
 
-local halfCone = math.rad(cfg.ConeFullAngleDeg * 0.5)
-local smoothing: SmoothConfig = SmoothingModule.newConfig()
-local holdInputs: { [EnumItem]: boolean } = {}
+----------------------------------------------------------------------
+-- FOV overlay
+----------------------------------------------------------------------
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AimAssistFov"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true -- aligns the GUI center with the viewport center
+screenGui.DisplayOrder = 10
+screenGui.Enabled = false
 
-local running = false
-local currentTarget: Target? = nil
-local currentAimPoint: Vector3? = nil
-local lastVisibleTime = 0
-local engagement = 0
-local scanTimer = 0
-local aimHeld = false
-local assistToggled = false
-local manualInput = 0
-local touchActivity = 0
+local circle = Instance.new("Frame")
+circle.Name = "Circle"
+circle.AnchorPoint = Vector2.new(0.5, 0.5)
+circle.Position = UDim2.fromScale(0.5, 0.5)
+circle.Size = UDim2.fromOffset(Config.fovRadiusPx * 2, Config.fovRadiusPx * 2)
+circle.BackgroundTransparency = 1
+circle.BorderSizePixel = 0
+circle.Active = false
+circle.Parent = screenGui
 
-local function syncAimPoint(point: Vector3?)
-	currentAimPoint = point
-	_G.AimAssistAimPoint = point
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(1, 0)
+corner.Parent = circle
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Config.fovColor
+stroke.Transparency = Config.fovTransparency
+stroke.Thickness = Config.fovThickness
+stroke.Parent = circle
+
+screenGui.Parent = playerGui
+
+local function updateOverlay(hasTarget: boolean)
+	screenGui.Enabled = bound and Config.showFov
+	stroke.Color = if hasTarget then Config.fovActiveColor else Config.fovColor
 end
 
-function AimAssist.GetAimPoint(): Vector3?
-	return currentAimPoint
+----------------------------------------------------------------------
+-- Math helpers
+----------------------------------------------------------------------
+local function isFinite(n: number): boolean
+	return n == n and math.abs(n) < math.huge
 end
 
-local function track(conn: RBXScriptConnection)
-	table.insert(connections, conn)
+local function isFiniteVector3(v: Vector3): boolean
+	return isFinite(v.X) and isFinite(v.Y) and isFinite(v.Z)
 end
 
-local function clearTarget()
-	currentTarget = nil
-	engagement = 0
-	syncAimPoint(nil)
+-- Converts a per-1/60s EMA weight into the equivalent weight for this dt.
+local function emaWeight(dt: number): number
+	local alpha = math.clamp(Config.smoothingAlpha, 0.01, 1)
+	return 1 - (1 - alpha) ^ (dt * 60)
 end
 
-local function resetState()
-	clearTarget()
-	lastVisibleTime = 0
-	scanTimer = 0
-	aimHeld = false
-	assistToggled = cfg.StartToggledOn
-	manualInput = 0
-	touchActivity = 0
+-- Wraps an angle to [-pi, pi) so yaw always takes the short way round.
+local function wrapAngle(angle: number): number
+	return (angle + math.pi) % (2 * math.pi) - math.pi
 end
 
-local function findMuzzlePosition(character: Model?): Vector3?
-	if not character then
-		return nil
+----------------------------------------------------------------------
+-- 1. Mouse movement
+----------------------------------------------------------------------
+local function updateMouse(dt: number): (number, Intent)
+	local velocity = UserInputService:GetMouseDelta() / dt
+	local rawSpeed = velocity.Magnitude
+
+	-- Radial deadzone, rescaled so output ramps up from zero at its edge.
+	if not isFinite(rawSpeed) or rawSpeed <= math.max(Config.mouseDeadzone, EPSILON) then
+		velocity = Vector2.zero
+	else
+		velocity = velocity.Unit * (rawSpeed - Config.mouseDeadzone)
 	end
-	local tool = character:FindFirstChildOfClass("Tool")
-	if not tool then
-		return nil
+
+	smoothedVelocity = smoothedVelocity:Lerp(velocity, emaWeight(dt))
+
+	local speed = smoothedVelocity.Magnitude
+	if speed < STATIONARY_SPEED then
+		return speed, "Stationary"
+	elseif speed < Config.velocityThreshold then
+		return speed, "Tracking"
 	end
-	for _, name in cfg.MuzzleNames do
-		local found = tool:FindFirstChild(name, true)
-		if found then
-			if found:IsA("Attachment") then
-				return found.WorldPosition
-			elseif found:IsA("BasePart") then
-				return found.Position
-			end
-		end
+	return speed, "Flicking"
+end
+
+----------------------------------------------------------------------
+-- 2. Target selection
+----------------------------------------------------------------------
+local function findPart(character: Model, name: string): BasePart?
+	local part = character:FindFirstChild(name)
+	if part and part:IsA("BasePart") then
+		return part
 	end
 	return nil
 end
 
-local function updateRayFilter()
-	local character = localPlayer.Character
-	rayParams.FilterDescendantsInstances = if character then { character } else {}
-end
-
-local function getAimWorldPosition(part: BasePart): Vector3
-	if part.Name == "Head" then
-		return part.Position + Vector3.new(0, cfg.HeadOffsetY, 0)
-	end
-	return part.Position
-end
-
-local function rayClearToModel(origin: Vector3, worldPos: Vector3, model: Model): boolean
-	local dir = worldPos - origin
-	if dir.Magnitude <= 1e-4 then
+local function isVisible(origin: Vector3, part: BasePart, character: Model): boolean
+	if not Config.wallCheck then
 		return true
 	end
-	local result = Workspace:Raycast(origin, dir, rayParams)
-	return result == nil or result.Instance:IsDescendantOf(model)
+	local result = Workspace:Raycast(origin, part.Position - origin, rayParams)
+	return result == nil or result.Instance:IsDescendantOf(character)
 end
 
-local function isPartClear(camOrigin: Vector3, muzzleOrigin: Vector3?, worldPos: Vector3, model: Model): (boolean, boolean)
-	local camClear = rayClearToModel(camOrigin, worldPos, model)
-	if not cfg.CheckMuzzlePath or muzzleOrigin == nil then
-		return camClear, camClear
+-- Returns the screen position and its distance in pixels from the center.
+-- The distance is math.huge when the point is behind the camera.
+local function project(camera: Camera, position: Vector3, center: Vector2): (Vector2, number)
+	local point = camera:WorldToViewportPoint(position)
+	local screen = Vector2.new(point.X, point.Y)
+	if point.Z <= 0 then
+		return screen, math.huge
 	end
-	local muzzleClear = rayClearToModel(muzzleOrigin, worldPos, model)
-	return camClear, camClear and muzzleClear
+	local distance = (screen - center).Magnitude
+	return screen, if isFinite(distance) then distance else math.huge
 end
 
-local function pickBestAimPart(model: Model, camOrigin: Vector3, muzzleOrigin: Vector3?): (BasePart?, boolean)
-	local fallbackPart: BasePart? = nil
-	local fallbackAnyClear = false
-
-	for _, name in cfg.AimPartNames do
-		local part = model:FindFirstChild(name)
-		if part and part:IsA("BasePart") then
-			local pos = getAimWorldPosition(part)
-			local camClear, bothClear = isPartClear(camOrigin, muzzleOrigin, pos, model)
-			if bothClear then
-				return part, true
-			end
-			if camClear and fallbackPart == nil then
-				fallbackPart = part
-				fallbackAnyClear = true
-			elseif fallbackPart == nil then
-				fallbackPart = part
-			end
-		end
-	end
-
-	return fallbackPart, fallbackAnyClear
-end
-
-local function isAlive(model: Model): boolean
-	if not model:IsDescendantOf(Workspace) then
+local function isOpponent(player: Player): boolean
+	if player == localPlayer then
 		return false
 	end
-	local humanoid = model:FindFirstChildOfClass("Humanoid")
-	return humanoid == nil or humanoid.Health > 0
-end
-
-local function isFeatureActive(): boolean
-	if Config.Features.AimAssist == false then
+	if Config.teamCheck and player.Team ~= nil and player.Team == localPlayer.Team then
 		return false
 	end
-	if localPlayer:GetAttribute("AimAssistEnabled") == false then
-		return false
-	end
-	if not assistToggled then
-		return false
-	end
-	if not cfg.RequireAimHold then
-		return true
-	end
-	return aimHeld or localPlayer:GetAttribute("AimAssistActive") == true
+	return true
 end
 
-local function gatherCandidateModels(): { Model }
-	local models: { Model } = {}
-	local seen: { [Model]: boolean } = {}
-
-	local function add(model: Model)
-		if not seen[model] and model ~= localPlayer.Character then
-			seen[model] = true
-			table.insert(models, model)
-		end
-	end
-
-	for _, player in Players:GetPlayers() do
-		if player ~= localPlayer and player.Character then
-			if not (cfg.TeamCheck and player.Team ~= nil and player.Team == localPlayer.Team) then
-				add(player.Character)
-			end
-		end
-	end
-	for _, instance in CollectionService:GetTagged(cfg.TargetTag) do
-		if instance:IsA("Model") then
-			add(instance)
-		end
-	end
-	return models
-end
-
-local function isOnScreen(cam: Camera, position: Vector3): boolean
-	local _, onScreen = cam:WorldToViewportPoint(position)
-	return onScreen
-end
-
-local function scanForTarget(cam: Camera, muzzleOrigin: Vector3?, now: number): Target?
-	local camCFrame = cam.CFrame
-	local origin = camCFrame.Position
-	local look = camCFrame.LookVector
-
+local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Target?
+	local origin = camera.CFrame.Position
 	local best: Target? = nil
 	local bestScore = math.huge
-	local current = currentTarget
 
-	for _, model in gatherCandidateModels() do
-		if isAlive(model) then
-			local part, isClear = pickBestAimPart(model, origin, muzzleOrigin)
-			if part then
-				local aimPos = getAimWorldPosition(part)
-				local offset = aimPos - origin
-				local distance = offset.Magnitude
-				if distance > 1e-3 and distance <= cfg.MaxRange then
-					local angle = math.acos(math.clamp(look:Dot(offset / distance), -1, 1))
-					local withinGrace = (current ~= nil and current.Model == model)
-						and ((now - lastVisibleTime) <= cfg.CoverGraceTime)
-
-					if angle <= halfCone
-						and (not cfg.RequireOnScreen or isOnScreen(cam, aimPos))
-						and (isClear or withinGrace)
-					then
-						local score = cfg.AngleWeight * (angle / halfCone) + cfg.DistanceWeight * (distance / cfg.MaxRange)
-						if not isClear then
-							score += 0.25
-						end
-						if current and current.Model == model then
-							score *= cfg.StickyMultiplier
-						end
-						if score < bestScore then
-							bestScore = score
-							best = { Model = model, Part = part }
-						end
-					end
-				end
-			end
+	for _, player in Players:GetPlayers() do
+		local character = player.Character
+		if not character or not isOpponent(player) then
+			continue
 		end
+
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+		local head = findPart(character, "Head")
+		local torso = findPart(character, "UpperTorso") or findPart(character, "HumanoidRootPart")
+		if not humanoid or humanoid.Health <= 0 or not head or not torso then
+			continue
+		end
+		if not isFiniteVector3(head.Position) or not isFiniteVector3(torso.Position) then
+			continue
+		end
+		if (torso.Position - myRoot.Position).Magnitude > Config.maxDistance then
+			continue
+		end
+
+		local headScreen, headDistance = project(camera, head.Position, center)
+		local _, torsoDistance = project(camera, torso.Position, center)
+		local screenDistance = math.min(headDistance, torsoDistance)
+		if screenDistance > Config.fovRadiusPx then
+			continue
+		end
+
+		local score = screenDistance
+		if character == currentCharacter then
+			score *= STICKINESS
+		end
+		if score >= bestScore then
+			continue
+		end
+
+		-- Raycasts run last, and only for candidates that could win.
+		local torsoVisible = isVisible(origin, torso, character)
+		local headVisible = isVisible(origin, head, character)
+		if not torsoVisible and not headVisible then
+			continue
+		end
+
+		bestScore = score
+		best = {
+			character = character,
+			torso = torso,
+			head = head,
+			torsoVisible = torsoVisible,
+			headVisible = headVisible,
+			headScreen = headScreen,
+		}
 	end
+
 	return best
 end
 
-local function pollManualInput(dt: number): number
-	local raw = UserInputService:GetMouseDelta().Magnitude / cfg.MouseDeltaFull
+----------------------------------------------------------------------
+-- 3. Head bias
+----------------------------------------------------------------------
+local function computeAnchor(target: Target, speed: number, center: Vector2, dt: number): Vector3
+	local speedFactor = math.clamp(speed / math.max(Config.velocityThreshold, 1), 0, 1)
 
-	for _, state in UserInputService:GetGamepadState(Enum.UserInputType.Gamepad1) do
-		if state.KeyCode == Enum.KeyCode.Thumbstick2 then
-			raw = math.max(raw, state.Position.Magnitude)
-		end
-	end
-
-	touchActivity *= math.exp(-8 * dt)
-	raw = math.max(raw, touchActivity)
-
-	manualInput = math.max(math.clamp(raw, 0, 1), manualInput * math.exp(-12 * dt))
-	return manualInput
-end
-
-local function applyRotation(cam: Camera, yaw: number, pitch: number)
-	local cf = cam.CFrame
-	local rotated = CFrame.fromAxisAngle(Vector3.yAxis, yaw) * cf.Rotation
-	rotated = CFrame.fromAxisAngle(rotated.RightVector, pitch) * rotated
-	cam.CFrame = CFrame.new(cf.Position) * rotated
-end
-
-local function onRender(rawDt: number)
-	local cam = camera
-	if not running or cam == nil then
-		syncAimPoint(nil)
-		return
-	end
-
-	local dt = SmoothingModule.clampDt(rawDt, cfg.MaxFrameDt)
-	if dt <= 0 then
-		return
-	end
-
-	local now = os.clock()
-	local input = pollManualInput(dt)
-
-	local character = localPlayer.Character
-	local myHumanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if myHumanoid == nil or myHumanoid.Health <= 0 or not isFeatureActive() then
-		clearTarget()
-		return
-	end
-
-	if currentTarget then
-		local t = currentTarget
-		if not isAlive(t.Model) or t.Part.Parent == nil then
-			clearTarget()
+	-- 1 = mouse moving straight at the head, 0 = sideways or away from it.
+	local alignment = 0
+	local toHead = target.headScreen - center
+	if speed > EPSILON then
+		if toHead.Magnitude > 1 then
+			alignment = math.max(0, smoothedVelocity.Unit:Dot(toHead.Unit))
 		else
-			local aimPos = getAimWorldPosition(t.Part)
-			local _, isClear = isPartClear(cam.CFrame.Position, findMuzzlePosition(character), aimPos, t.Model)
-			if isClear then
-				lastVisibleTime = now
-			elseif (now - lastVisibleTime) > cfg.CoverGraceTime then
-				clearTarget()
-			end
+			alignment = 1 -- crosshair is already on the head
 		end
 	end
 
-	scanTimer += dt
-	if currentTarget == nil and scanTimer >= cfg.ScanInterval then
-		scanTimer = 0
-		local found = scanForTarget(cam, findMuzzlePosition(character), now)
-		if found ~= nil then
-			currentTarget = found
-			lastVisibleTime = now
-			engagement = 0.35
-		end
+	local desiredBias = math.clamp(speedFactor * alignment * Config.headBiasWeight, 0, 1)
+	headBias += (desiredBias - headBias) * emaWeight(dt)
+
+	-- If only one of the two parts is exposed, aim at that one.
+	local bias = headBias
+	if not target.headVisible then
+		bias = 0
+	elseif not target.torsoVisible then
+		bias = 1
 	end
 
-	local target = currentTarget
-	if target == nil then
-		syncAimPoint(nil)
+	return target.torso.Position:Lerp(target.head.Position, bias)
+end
+
+----------------------------------------------------------------------
+-- 4. Camera pull
+----------------------------------------------------------------------
+local function pullCamera(camera: Camera, anchor: Vector3, scale: number, dt: number)
+	local cameraCFrame = camera.CFrame
+	local toAnchor = anchor - cameraCFrame.Position
+	if scale <= EPSILON or not isFiniteVector3(toAnchor) or toAnchor.Magnitude < 0.5 then
 		return
 	end
 
-	local aimPos = getAimWorldPosition(target.Part)
-	syncAimPoint(aimPos)
-
-	engagement += (1 - engagement) * SmoothingModule.damp(cfg.EngageResponsiveness, dt)
-
-	local yawErr, pitchErr = SmoothingModule.angularError(cam.CFrame, aimPos)
-	local strength = engagement * (1 - cfg.InputSuppression * input)
-	local step = SmoothingModule.computeStep(yawErr, pitchErr, dt, smoothing, halfCone, strength)
-
-	if step.Magnitude > 0 then
-		applyRotation(cam, step.Yaw, step.Pitch)
+	local direction = toAnchor.Unit
+	local pitch, yaw, roll = cameraCFrame:ToOrientation()
+	local pitchError = math.asin(math.clamp(direction.Y, -1, 1)) - pitch
+	local yawError = 0
+	if math.abs(direction.X) + math.abs(direction.Z) > EPSILON then
+		yawError = wrapAngle(math.atan2(-direction.X, -direction.Z) - yaw)
 	end
-end
 
-function AimAssist.Init()
-	halfCone = math.rad(cfg.ConeFullAngleDeg * 0.5)
-
-	smoothing = SmoothingModule.newConfig({
-		Responsiveness = cfg.Smoothing.Responsiveness,
-		DeadzoneRad = math.rad(cfg.Smoothing.DeadzoneDeg),
-		SoftZoneRad = math.rad(cfg.Smoothing.SoftZoneDeg),
-		CurvePower = cfg.Smoothing.CurvePower,
-		EdgeFalloff = cfg.Smoothing.EdgeFalloff,
-		MaxTurnRateRad = math.rad(cfg.Smoothing.MaxTurnRateDegPerSec),
-		MaxDt = cfg.MaxFrameDt,
-	})
-
-	table.clear(holdInputs)
-	for _, item in cfg.AimHoldInputs do
-		holdInputs[item] = true
-	end
-end
-
-function AimAssist.Start()
-	if running then
+	-- Yaw covers less real angle as pitch steepens, hence the cosine.
+	local yawArc = yawError * math.cos(pitch)
+	local angle = math.sqrt(yawArc * yawArc + pitchError * pitchError)
+	if not isFinite(angle) or angle < EPSILON then
 		return
 	end
-	running = true
-	resetState()
 
-	camera = Workspace.CurrentCamera
-	updateRayFilter()
+	-- Exponential approach (frame-rate independent), then a hard speed cap.
+	local step = angle * (1 - math.exp(-Config.strength * scale * dt))
+	step = math.min(step, math.rad(Config.maxPullSpeed) * dt)
+	local fraction = math.clamp(step / angle, 0, 1)
 
-	RunService:BindToRenderStep(RENDER_STEP_NAME, Enum.RenderPriority.Camera.Value + 1, onRender)
+	-- Never push past the pitch limit, but don't yank a camera already beyond it.
+	local pitchLimit = math.max(PITCH_LIMIT, math.abs(pitch))
+	local newPitch = math.clamp(pitch + pitchError * fraction, -pitchLimit, pitchLimit)
+	local rotation = CFrame.fromOrientation(newPitch, yaw + yawError * fraction, roll)
 
-	track(localPlayer.CharacterAdded:Connect(function()
+	-- Orbit around Focus so third person doesn't lag by a frame.
+	local position = cameraCFrame.Position
+	local focusPosition = camera.Focus.Position
+	local focusOffset = cameraCFrame:PointToObjectSpace(focusPosition)
+	if isFiniteVector3(focusOffset) and focusOffset.Magnitude < MAX_FOCUS_OFFSET then
+		position = focusPosition - rotation:VectorToWorldSpace(focusOffset)
+	end
+
+	if isFiniteVector3(position) then
+		camera.CFrame = CFrame.new(position) * rotation
+	end
+end
+
+----------------------------------------------------------------------
+-- Frame step
+----------------------------------------------------------------------
+local function clearTarget()
+	currentCharacter = nil
+	headBias = 0
+	pullScale = 0
+	updateOverlay(false)
+end
+
+local function onRenderStep(rawDt: number)
+	local dt = math.clamp(rawDt, 1 / 1000, 1 / 10)
+	local speed, intent = updateMouse(dt)
+
+	local camera = Workspace.CurrentCamera
+	local character = localPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and findPart(character, "HumanoidRootPart")
+
+	if
+		not camera
+		or camera.CameraType == Enum.CameraType.Scriptable -- leave cutscenes alone
+		or not humanoid
+		or humanoid.Health <= 0
+		or not root
+	then
 		clearTarget()
-		updateRayFilter()
-	end))
-	track(localPlayer.CharacterRemoving:Connect(clearTarget))
-
-	track(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-		camera = Workspace.CurrentCamera
-		clearTarget()
-	end))
-
-	track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if not gameProcessed and input.KeyCode == cfg.ToggleKey then
-			assistToggled = not assistToggled
-			if assistToggled then
-				scanTimer = cfg.ScanInterval
-			else
-				clearTarget()
-			end
-			return
-		end
-		if holdInputs[input.UserInputType] or holdInputs[input.KeyCode] then
-			aimHeld = true
-		end
-	end))
-	track(UserInputService.InputEnded:Connect(function(input)
-		if holdInputs[input.UserInputType] or holdInputs[input.KeyCode] then
-			aimHeld = false
-		end
-	end))
-	track(UserInputService.WindowFocusReleased:Connect(function()
-		aimHeld = false
-	end))
-end
-
-function AimAssist.Stop()
-	if not running then
 		return
 	end
-	running = false
 
-	pcall(function()
-		RunService:UnbindFromRenderStep(RENDER_STEP_NAME)
-	end)
-	for _, conn in connections do
-		conn:Disconnect()
+	local center = camera.ViewportSize / 2
+	local target = findTarget(camera, root, center)
+	if not target then
+		clearTarget()
+		return
+	end
+
+	if target.character ~= currentCharacter then
+		currentCharacter = target.character
+		headBias = 0
+	end
+	updateOverlay(true)
+
+	-- Ease between intents so the pull never switches on or off abruptly.
+	pullScale += (INTENT_PULL[intent] - pullScale) * emaWeight(dt)
+
+	local anchor = computeAnchor(target, speed, center, dt)
+	pullCamera(camera, anchor, pullScale, dt)
+end
+
+----------------------------------------------------------------------
+-- Toggle state machine and lifecycle
+----------------------------------------------------------------------
+local function stop()
+	if bound then
+		RunService:UnbindFromRenderStep(BIND_NAME)
+		bound = false
+	end
+	smoothedVelocity = Vector2.zero
+	clearTarget() -- also hides the circle, since bound is now false
+end
+
+local function start()
+	if bound or destroyed or not enabled or not localPlayer.Character then
+		return
+	end
+	bound = true
+	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 1, onRenderStep)
+	updateOverlay(false)
+end
+
+local function setEnabled(value: boolean)
+	enabled = value
+	if enabled then
+		start()
+	else
+		stop()
+	end
+end
+
+local function onCharacterAdded(character: Model)
+	rayParams.FilterDescendantsInstances = { character }
+	stop()
+	start() -- only binds if the toggle is still on
+end
+
+local function teardown()
+	if destroyed then
+		return
+	end
+	destroyed = true
+	stop()
+	for _, connection in connections do
+		connection:Disconnect()
 	end
 	table.clear(connections)
-
-	camera = nil
-	resetState()
+	screenGui:Destroy()
 end
 
-AimAssist.Init()
-AimAssist.Start()
+table.insert(
+	connections,
+	UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+		if gameProcessed or input.KeyCode ~= Config.toggleKey then
+			return
+		end
+		if UserInputService:GetFocusedTextBox() then
+			return
+		end
+		local now = os.clock()
+		if now - lastToggleTime < TOGGLE_DEBOUNCE then
+			return
+		end
+		lastToggleTime = now
+		setEnabled(not enabled)
+	end)
+)
+table.insert(connections, localPlayer.CharacterAdded:Connect(onCharacterAdded))
+table.insert(connections, localPlayer.CharacterRemoving:Connect(stop))
+table.insert(connections, script.Destroying:Connect(teardown))
 
-script.Destroying:Connect(AimAssist.Stop)
+if localPlayer.Character then
+	onCharacterAdded(localPlayer.Character)
+end
