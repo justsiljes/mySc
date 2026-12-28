@@ -3,8 +3,8 @@
 	HandMimicHeadAimAssist (LocalScript -> StarterPlayer/StarterPlayerScripts)
 
 	- Instant macro-ready toggle via Config.toggleKey (K)
-	- FOV circle overlay + Head-only targeting (no teamCheck, no wallCheck)
-	- Pull speed scales dynamically with the player's mouse movement speed
+	- Hidden FOV gating (110px) + Head-only targeting (no teamCheck, no wallCheck)
+	- Mimics hand/mouse speed while boosting pull against fast-moving targets
 ]]
 
 local Players = game:GetService("Players")
@@ -28,8 +28,9 @@ type AssistConfig = {
 	strength: number,
 	mouseDeadzone: number, -- px/s ignored as micro-jitter
 	referenceSpeed: number, -- px/s that maps to full (1.0) hand-speed pull
-	minHandPull: number, -- 0 = stops when hand is still; >0 = light keep-up
+	minHandPull: number, -- baseline pull so fast targets don't slip away
 	maxHandPull: number, -- cap on hand-driven pull multiplier
+	leadFactor: number, -- seconds of target head velocity compensation
 	smoothingAlpha: number, -- EMA smoothing per 1/60s (0..1)
 	directLock: boolean, -- keep false to mimic hand speed
 }
@@ -47,20 +48,21 @@ local Config: AssistConfig = {
 	enabledByDefault = false,
 	toggleKey = Enum.KeyCode.K,
 
-	showFov = true,
-	fovRadiusPx = 140,
+	showFov = false,
+	fovRadiusPx = 110,
 	fovColor = Color3.fromRGB(235, 235, 235),
 	fovActiveColor = Color3.fromRGB(80, 220, 130),
 	fovTransparency = 0.35,
 	fovThickness = 1.5,
 
 	maxDistance = 600,
-	strength = 12, -- base blend rate; scaled by your hand speed
+	strength = 16, -- stronger catch-up while still scaled by hand movement
 	mouseDeadzone = 12,
-	referenceSpeed = 650,
-	minHandPull = 0.08, -- tiny follow when nearly still (set to 0 for strict stop)
-	maxHandPull = 1.35,
-	smoothingAlpha = 0.35,
+	referenceSpeed = 600,
+	minHandPull = 0.22,
+	maxHandPull = 1.85,
+	leadFactor = 0.08, -- light head-velocity lead to reduce strafe lag
+	smoothingAlpha = 0.4,
 	directLock = false,
 }
 
@@ -85,6 +87,8 @@ local destroyed = false
 local lastToggleTime = -math.huge
 
 local currentCharacter: Model? = nil
+local lastHeadPos: Vector3? = nil
+local smoothedHeadVel = Vector3.zero
 local smoothedSpeed = 0
 local connections: { RBXScriptConnection } = {}
 
@@ -274,6 +278,8 @@ end
 ----------------------------------------------------------------------
 local function clearTarget()
 	currentCharacter = nil
+	lastHeadPos = nil
+	smoothedHeadVel = Vector3.zero
 	updateOverlay(false)
 end
 
@@ -304,9 +310,25 @@ local function onRenderStep(rawDt: number)
 		return
 	end
 
-	currentCharacter = target.character
+	if target.character ~= currentCharacter then
+		currentCharacter = target.character
+		lastHeadPos = target.head.Position
+		smoothedHeadVel = Vector3.zero
+	end
+
+	local headPos = target.head.Position
+	if lastHeadPos then
+		local rawVel = (headPos - lastHeadPos) / dt
+		if isFiniteVector3(rawVel) and rawVel.Magnitude < 250 then
+			smoothedHeadVel = smoothedHeadVel:Lerp(rawVel, emaWeight(dt))
+		end
+	end
+	lastHeadPos = headPos
+
+	local anchor = headPos + smoothedHeadVel * math.max(Config.leadFactor, 0)
+
 	updateOverlay(true)
-	pullCamera(camera, target.head.Position, handScale, dt)
+	pullCamera(camera, anchor, handScale, dt)
 end
 
 ----------------------------------------------------------------------
