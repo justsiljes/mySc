@@ -4,7 +4,7 @@
 
 	- Instant macro-ready toggle via Config.toggleKey (K)
 	- Hidden FOV gating (110px) + Head-only targeting (no teamCheck, no wallCheck)
-	- Zero lead (tracks actual Head position) + strong catch-up without overshoot
+	- Calibrated to DPI 250, in-game sensitivity 1.67, Raw Accel multiplier 0.17
 ]]
 
 local Players = game:GetService("Players")
@@ -15,6 +15,12 @@ local Workspace = game:GetService("Workspace")
 ----------------------------------------------------------------------
 -- Types
 ----------------------------------------------------------------------
+type SensitivityConfig = {
+	dpi: number,
+	inGameSens: number,
+	accelMultiplier: number,
+}
+
 type AssistConfig = {
 	enabledByDefault: boolean,
 	toggleKey: Enum.KeyCode,
@@ -25,10 +31,11 @@ type AssistConfig = {
 	fovTransparency: number,
 	fovThickness: number,
 	maxDistance: number,
-	strength: number,
+	sensitivity: SensitivityConfig,
+	baseStrength: number,
 	mouseDeadzone: number, -- px/s ignored as micro-jitter
-	referenceSpeed: number, -- px/s that maps to full (1.0) hand-speed pull
-	minHandPull: number, -- baseline pull so strafing targets don't slip
+	baseReferenceSpeed: number, -- px/s reference before sensitivity calibration
+	minHandPull: number, -- low floor to prevent miss-shots during micro-aim
 	maxHandPull: number, -- cap on hand-driven pull multiplier
 	smoothingAlpha: number, -- EMA smoothing per 1/60s (0..1)
 	directLock: boolean, -- keep false to mimic hand speed
@@ -55,12 +62,19 @@ local Config: AssistConfig = {
 	fovThickness = 1.5,
 
 	maxDistance = 600,
-	strength = 32,
-	mouseDeadzone = 8,
-	referenceSpeed = 260,
-	minHandPull = 0.85,
-	maxHandPull = 2.2,
-	smoothingAlpha = 0.65,
+
+	sensitivity = {
+		dpi = 250,
+		inGameSens = 1.67,
+		accelMultiplier = 0.17,
+	},
+
+	baseStrength = 11.5, -- calibrated down from 32 to match low-accel feel
+	mouseDeadzone = 10,
+	baseReferenceSpeed = 260,
+	minHandPull = 0.28, -- keeps target inside FOV without yanking off-head
+	maxHandPull = 1.25,
+	smoothingAlpha = 0.42,
 	directLock = false,
 }
 
@@ -69,9 +83,12 @@ local Config: AssistConfig = {
 ----------------------------------------------------------------------
 local BIND_NAME = "HandMimicHeadAimAssist"
 local TOGGLE_DEBOUNCE = 0
-local STICKINESS = 0.8
+local STICKINESS = 0.85
 local MAX_FOCUS_OFFSET = 200
 local EPSILON = 1e-4
+
+-- Reference calibration baseline: DPI 250 * 1.67 * 0.17 ≈ 70.975
+local CALIBRATION_BASELINE = 250 * 1.67 * 0.17
 
 ----------------------------------------------------------------------
 -- State
@@ -141,10 +158,18 @@ local function emaWeight(dt: number): number
 	return 1 - (1 - alpha) ^ (dt * 60)
 end
 
+local function getEffectiveSensScale(): number
+	local dpi = math.max(Config.sensitivity.dpi, 1)
+	local sens = math.max(Config.sensitivity.inGameSens, 0.01)
+	local accel = math.max(Config.sensitivity.accelMultiplier, 0.01)
+	local effective = dpi * sens * accel
+	return math.clamp(effective / CALIBRATION_BASELINE, 0.35, 2.2)
+end
+
 ----------------------------------------------------------------------
--- 1. Hand / mouse speed computation
+-- 1. Hand / mouse speed computation (calibrated)
 ----------------------------------------------------------------------
-local function computeHandPullScale(dt: number): number
+local function computeHandPullScale(dt: number): (number, number)
 	local delta = UserInputService:GetMouseDelta()
 	local rawSpeed = delta.Magnitude / dt
 	local effectiveSpeed = 0
@@ -155,12 +180,15 @@ local function computeHandPullScale(dt: number): number
 
 	smoothedSpeed += (effectiveSpeed - smoothedSpeed) * emaWeight(dt)
 
-	local denom = math.max(Config.referenceSpeed, 1)
-	local ratio = smoothedSpeed / denom
+	local sensScale = getEffectiveSensScale()
+	local calibratedRefSpeed = math.max(Config.baseReferenceSpeed * sensScale, 1)
+	local ratio = smoothedSpeed / calibratedRefSpeed
+
 	local minPull = math.max(Config.minHandPull, 0)
 	local maxPull = math.max(minPull, Config.maxHandPull)
+	local handScale = math.clamp(minPull + ratio * (1 - minPull), minPull, maxPull)
 
-	return math.clamp(minPull + ratio * (1 - minPull), minPull, maxPull)
+	return handScale, sensScale
 end
 
 ----------------------------------------------------------------------
@@ -236,9 +264,9 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 end
 
 ----------------------------------------------------------------------
--- 3. CFrame.lookAt blending scaled by hand movement
+-- 3. CFrame.lookAt blending scaled by calibrated hand movement
 ----------------------------------------------------------------------
-local function pullCamera(camera: Camera, anchor: Vector3, handScale: number, dt: number)
+local function pullCamera(camera: Camera, anchor: Vector3, strength: number, handScale: number, dt: number)
 	local cameraCFrame = camera.CFrame
 	local origin = cameraCFrame.Position
 	local toAnchor = anchor - origin
@@ -252,7 +280,7 @@ local function pullCamera(camera: Camera, anchor: Vector3, handScale: number, dt
 	if Config.directLock then
 		finalRotation = CFrame.lookAt(Vector3.zero, desiredLook.LookVector)
 	else
-		local alpha = math.clamp(1 - math.exp(-Config.strength * handScale * dt), 0, 1)
+		local alpha = math.clamp(1 - math.exp(-strength * handScale * dt), 0, 1)
 		local blended = cameraCFrame.Rotation:Lerp(desiredLook.Rotation, alpha)
 		finalRotation = CFrame.lookAt(Vector3.zero, blended.LookVector)
 	end
@@ -279,7 +307,7 @@ end
 
 local function onRenderStep(rawDt: number)
 	local dt = math.clamp(rawDt, 1 / 1000, 1 / 10)
-	local handScale = computeHandPullScale(dt)
+	local handScale, sensScale = computeHandPullScale(dt)
 
 	local camera = Workspace.CurrentCamera
 	local character = localPlayer.Character
@@ -306,7 +334,9 @@ local function onRenderStep(rawDt: number)
 
 	currentCharacter = target.character
 	updateOverlay(true)
-	pullCamera(camera, target.head.Position, handScale, dt)
+
+	local calibratedStrength = Config.baseStrength * math.sqrt(sensScale)
+	pullCamera(camera, target.head.Position, calibratedStrength, handScale, dt)
 end
 
 ----------------------------------------------------------------------
