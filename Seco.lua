@@ -4,7 +4,7 @@
 
 	- Instant macro-ready toggle via Config.toggleKey (K)
 	- Hidden FOV gating (110px) + Head-only targeting (no teamCheck, no wallCheck)
-	- Mimics hand/mouse speed while boosting pull against fast-moving targets
+	- Tuned for long-range strafing targets while keeping hand-speed scaling
 ]]
 
 local Players = game:GetService("Players")
@@ -28,7 +28,7 @@ type AssistConfig = {
 	strength: number,
 	mouseDeadzone: number, -- px/s ignored as micro-jitter
 	referenceSpeed: number, -- px/s that maps to full (1.0) hand-speed pull
-	minHandPull: number, -- baseline pull so fast targets don't slip away
+	minHandPull: number, -- baseline pull so moving targets at range don't slip
 	maxHandPull: number, -- cap on hand-driven pull multiplier
 	leadFactor: number, -- seconds of target head velocity compensation
 	smoothingAlpha: number, -- EMA smoothing per 1/60s (0..1)
@@ -56,13 +56,13 @@ local Config: AssistConfig = {
 	fovThickness = 1.5,
 
 	maxDistance = 600,
-	strength = 16, -- stronger catch-up while still scaled by hand movement
-	mouseDeadzone = 12,
-	referenceSpeed = 600,
-	minHandPull = 0.22,
-	maxHandPull = 1.85,
-	leadFactor = 0.08, -- light head-velocity lead to reduce strafe lag
-	smoothingAlpha = 0.4,
+	strength = 24,
+	mouseDeadzone = 8,
+	referenceSpeed = 280,
+	minHandPull = 0.65,
+	maxHandPull = 2.6,
+	leadFactor = 0.14,
+	smoothingAlpha = 0.5,
 	directLock = false,
 }
 
