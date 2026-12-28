@@ -1,11 +1,10 @@
 --!strict
 --[[
-	HeadFovAimAssist (LocalScript -> StarterPlayer/StarterPlayerScripts)
+	HandMimicHeadAimAssist (LocalScript -> StarterPlayer/StarterPlayerScripts)
 
-	Per-frame pipeline (runs just after the default camera update):
-1. Instant macro-ready toggle via Config.toggleKey (K)
-2. Best target whose Head is inside the FOV circle (alive, range; no teamCheck, no wallCheck)
-3. Direct CFrame.lookAt blending toward Head inside FOV (with optional directLock)
+	- Instant macro-ready toggle via Config.toggleKey (K)
+	- FOV circle overlay + Head-only targeting (no teamCheck, no wallCheck)
+	- Pull speed scales dynamically with the player's mouse movement speed
 ]]
 
 local Players = game:GetService("Players")
@@ -27,8 +26,12 @@ type AssistConfig = {
 	fovThickness: number,
 	maxDistance: number,
 	strength: number,
-	smoothingAlpha: number,
-	directLock: boolean,
+	mouseDeadzone: number, -- px/s ignored as micro-jitter
+	referenceSpeed: number, -- px/s that maps to full (1.0) hand-speed pull
+	minHandPull: number, -- 0 = stops when hand is still; >0 = light keep-up
+	maxHandPull: number, -- cap on hand-driven pull multiplier
+	smoothingAlpha: number, -- EMA smoothing per 1/60s (0..1)
+	directLock: boolean, -- keep false to mimic hand speed
 }
 
 type Target = {
@@ -44,26 +47,30 @@ local Config: AssistConfig = {
 	enabledByDefault = false,
 	toggleKey = Enum.KeyCode.K,
 
-	showFov = false,
-	fovRadiusPx = 110,
-	fovColor = Color3.fromRGB(235, 235, 235), -- enabled, no target
-	fovActiveColor = Color3.fromRGB(80, 220, 130), -- enabled, target acquired
-	fovTransparency = 0.35, -- 0 = opaque, 1 = invisible
+	showFov = true,
+	fovRadiusPx = 140,
+	fovColor = Color3.fromRGB(235, 235, 235),
+	fovActiveColor = Color3.fromRGB(80, 220, 130),
+	fovTransparency = 0.35,
 	fovThickness = 1.5,
 
-	maxDistance = 600, -- studs
-	strength = 25, -- blend rate (1/s) when directLock is false
-	smoothingAlpha = 1, -- 1 = full pull scale
-	directLock = true, -- true = locks directly onto Head inside FOV; false = CFrame.lookAt blend
+	maxDistance = 600,
+	strength = 12, -- base blend rate; scaled by your hand speed
+	mouseDeadzone = 12,
+	referenceSpeed = 650,
+	minHandPull = 0.08, -- tiny follow when nearly still (set to 0 for strict stop)
+	maxHandPull = 1.35,
+	smoothingAlpha = 0.35,
+	directLock = false,
 }
 
 ----------------------------------------------------------------------
 -- Internal constants
 ----------------------------------------------------------------------
-local BIND_NAME = "HeadFovAimAssist"
-local TOGGLE_DEBOUNCE = 0 -- instant toggle for macro input
-local STICKINESS = 0.8 -- current target's score multiplier; prevents flicker
-local MAX_FOCUS_OFFSET = 200 -- studs; beyond this Focus is treated as unusable
+local BIND_NAME = "HandMimicHeadAimAssist"
+local TOGGLE_DEBOUNCE = 0
+local STICKINESS = 0.8
+local MAX_FOCUS_OFFSET = 200
 local EPSILON = 1e-4
 
 ----------------------------------------------------------------------
@@ -78,6 +85,7 @@ local destroyed = false
 local lastToggleTime = -math.huge
 
 local currentCharacter: Model? = nil
+local smoothedSpeed = 0
 local connections: { RBXScriptConnection } = {}
 
 ----------------------------------------------------------------------
@@ -86,7 +94,7 @@ local connections: { RBXScriptConnection } = {}
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "AimAssistFov"
 screenGui.ResetOnSpawn = false
-screenGui.IgnoreGuiInset = true -- aligns the GUI center with the viewport center
+screenGui.IgnoreGuiInset = true
 screenGui.DisplayOrder = 10
 screenGui.Enabled = false
 
@@ -128,8 +136,35 @@ local function isFiniteVector3(v: Vector3): boolean
 	return isFinite(v.X) and isFinite(v.Y) and isFinite(v.Z)
 end
 
+local function emaWeight(dt: number): number
+	local alpha = math.clamp(Config.smoothingAlpha, 0.01, 1)
+	return 1 - (1 - alpha) ^ (dt * 60)
+end
+
 ----------------------------------------------------------------------
--- 1. Target selection (Head inside FOV, no teamCheck, no wallCheck)
+-- 1. Hand / mouse speed computation
+----------------------------------------------------------------------
+local function computeHandPullScale(dt: number): number
+	local delta = UserInputService:GetMouseDelta()
+	local rawSpeed = delta.Magnitude / dt
+	local effectiveSpeed = 0
+
+	if isFinite(rawSpeed) and rawSpeed > math.max(Config.mouseDeadzone, EPSILON) then
+		effectiveSpeed = rawSpeed - Config.mouseDeadzone
+	end
+
+	smoothedSpeed += (effectiveSpeed - smoothedSpeed) * emaWeight(dt)
+
+	local denom = math.max(Config.referenceSpeed, 1)
+	local ratio = smoothedSpeed / denom
+	local minPull = math.max(Config.minHandPull, 0)
+	local maxPull = math.max(minPull, Config.maxHandPull)
+
+	return math.clamp(minPull + ratio * (1 - minPull), minPull, maxPull)
+end
+
+----------------------------------------------------------------------
+-- 2. Target selection (Head inside FOV, no teamCheck, no wallCheck)
 ----------------------------------------------------------------------
 local function findPart(character: Model, name: string): BasePart?
 	local part = character:FindFirstChild(name)
@@ -201,13 +236,13 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 end
 
 ----------------------------------------------------------------------
--- 2. CFrame.lookAt blending & direct lock
+-- 3. CFrame.lookAt blending scaled by hand movement
 ----------------------------------------------------------------------
-local function pullCamera(camera: Camera, anchor: Vector3, scale: number, dt: number)
+local function pullCamera(camera: Camera, anchor: Vector3, handScale: number, dt: number)
 	local cameraCFrame = camera.CFrame
 	local origin = cameraCFrame.Position
 	local toAnchor = anchor - origin
-	if scale <= EPSILON or not isFiniteVector3(toAnchor) or toAnchor.Magnitude < 0.25 then
+	if handScale <= EPSILON or not isFiniteVector3(toAnchor) or toAnchor.Magnitude < 0.25 then
 		return
 	end
 
@@ -217,12 +252,11 @@ local function pullCamera(camera: Camera, anchor: Vector3, scale: number, dt: nu
 	if Config.directLock then
 		finalRotation = CFrame.lookAt(Vector3.zero, desiredLook.LookVector)
 	else
-		local alpha = math.clamp(1 - math.exp(-Config.strength * scale * dt), 0, 1)
+		local alpha = math.clamp(1 - math.exp(-Config.strength * handScale * dt), 0, 1)
 		local blended = cameraCFrame.Rotation:Lerp(desiredLook.Rotation, alpha)
 		finalRotation = CFrame.lookAt(Vector3.zero, blended.LookVector)
 	end
 
-	-- Keep third-person Focus orbit aligned without 1-frame lag.
 	local focusPosition = camera.Focus.Position
 	local focusOffset = cameraCFrame:PointToObjectSpace(focusPosition)
 	local position = origin
@@ -245,6 +279,7 @@ end
 
 local function onRenderStep(rawDt: number)
 	local dt = math.clamp(rawDt, 1 / 1000, 1 / 10)
+	local handScale = computeHandPullScale(dt)
 
 	local camera = Workspace.CurrentCamera
 	local character = localPlayer.Character
@@ -271,9 +306,7 @@ local function onRenderStep(rawDt: number)
 
 	currentCharacter = target.character
 	updateOverlay(true)
-
-	local pullScale = math.clamp(Config.smoothingAlpha, 0, 1)
-	pullCamera(camera, target.head.Position, pullScale, dt)
+	pullCamera(camera, target.head.Position, handScale, dt)
 end
 
 ----------------------------------------------------------------------
@@ -284,6 +317,7 @@ local function stop()
 		RunService:UnbindFromRenderStep(BIND_NAME)
 		bound = false
 	end
+	smoothedSpeed = 0
 	clearTarget()
 end
 
