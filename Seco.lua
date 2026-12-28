@@ -5,7 +5,7 @@
 	- Instant macro-ready toggle via Config.toggleKey (K)
 	- Hidden FOV gating (110px) + Head-only targeting (no teamCheck, no wallCheck)
 	- Calibrated to DPI 250, in-game sensitivity 1.67, Raw Accel multiplier 0.17
-	- Zero anchor lag & no mid-air trailing on jump/strafe
+	- Hard cut on target loss + reduced mid-air carry
 ]]
 
 local Players = game:GetService("Players")
@@ -36,11 +36,12 @@ type AssistConfig = {
 	baseStrength: number,
 	mouseDeadzone: number, -- px/s ignored as micro-jitter
 	baseReferenceSpeed: number, -- px/s reference before sensitivity calibration
-	minHandPull: number, -- baseline pull to avoid losing jumping/strafing heads
+	minHandPull: number, -- low floor to avoid mid-air carry
 	maxHandPull: number, -- cap on hand-driven pull multiplier
 	mouseSmoothingAlpha: number, -- EMA smoothing for mouse speed
-	maxAngularSpeedDeg: number, -- high ceiling to prevent mid-air trailing
+	maxAngularSpeedDeg: number,
 	directLock: boolean,
+	snapOutOnExit: boolean, -- stops any residual pull immediately when target leaves FOV
 }
 
 type Target = {
@@ -71,14 +72,15 @@ local Config: AssistConfig = {
 		accelMultiplier = 0.17,
 	},
 
-	baseStrength = 18,
+	baseStrength = 14,
 	mouseDeadzone = 12,
 	baseReferenceSpeed = 220,
-	minHandPull = 0.55,
-	maxHandPull = 1.85,
+	minHandPull = 0.15,
+	maxHandPull = 1.6,
 	mouseSmoothingAlpha = 0.25,
 	maxAngularSpeedDeg = 1200,
 	directLock = false,
+	snapOutOnExit = true,
 }
 
 ----------------------------------------------------------------------
@@ -86,7 +88,6 @@ local Config: AssistConfig = {
 ----------------------------------------------------------------------
 local BIND_NAME = "HandMimicHeadAimAssist"
 local TOGGLE_DEBOUNCE = 0
-local STICKINESS = 0.98
 local MAX_FOCUS_OFFSET = 200
 local EPSILON = 1e-4
 
@@ -217,7 +218,7 @@ end
 
 local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Target?
 	local best: Target? = nil
-	local bestScore = math.huge
+	local bestDistance = math.huge
 
 	for _, player in Players:GetPlayers() do
 		if player == localPlayer then
@@ -253,27 +254,21 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 			continue
 		end
 
-		local score = headDistance
-		if character == currentCharacter then
-			score *= STICKINESS
+		if headDistance < bestDistance then
+			bestDistance = headDistance
+			best = {
+				character = character,
+				head = head,
+				headScreen = headScreen,
+			}
 		end
-		if score >= bestScore then
-			continue
-		end
-
-		bestScore = score
-		best = {
-			character = character,
-			head = head,
-			headScreen = headScreen,
-		}
 	end
 
 	return best
 end
 
 ----------------------------------------------------------------------
--- 3. Direct CFrame.lookAt convergence (no overshoot / no air trail)
+-- 3. Direct CFrame.lookAt convergence (no stickiness / no residual trail)
 ----------------------------------------------------------------------
 local function pullCamera(camera: Camera, anchor: Vector3, strength: number, handScale: number, dt: number)
 	local cameraCFrame = camera.CFrame
@@ -323,6 +318,9 @@ end
 ----------------------------------------------------------------------
 local function clearTarget()
 	currentCharacter = nil
+	if Config.snapOutOnExit then
+		smoothedSpeed = 0
+	end
 	updateOverlay(false)
 end
 
