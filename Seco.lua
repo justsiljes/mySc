@@ -4,7 +4,7 @@
 
 	- Instant macro-ready toggle via Config.toggleKey (K)
 	- Hidden FOV gating (110px) + Head-only targeting (no teamCheck, no wallCheck)
-	- Tuned for long-range strafing targets while keeping hand-speed scaling
+	- Zero lead (tracks actual Head position) + strong catch-up without overshoot
 ]]
 
 local Players = game:GetService("Players")
@@ -28,9 +28,8 @@ type AssistConfig = {
 	strength: number,
 	mouseDeadzone: number, -- px/s ignored as micro-jitter
 	referenceSpeed: number, -- px/s that maps to full (1.0) hand-speed pull
-	minHandPull: number, -- baseline pull so moving targets at range don't slip
+	minHandPull: number, -- baseline pull so strafing targets don't slip
 	maxHandPull: number, -- cap on hand-driven pull multiplier
-	leadFactor: number, -- seconds of target head velocity compensation
 	smoothingAlpha: number, -- EMA smoothing per 1/60s (0..1)
 	directLock: boolean, -- keep false to mimic hand speed
 }
@@ -56,13 +55,12 @@ local Config: AssistConfig = {
 	fovThickness = 1.5,
 
 	maxDistance = 600,
-	strength = 24,
+	strength = 32,
 	mouseDeadzone = 8,
-	referenceSpeed = 280,
-	minHandPull = 0.65,
-	maxHandPull = 2.6,
-	leadFactor = 0.14,
-	smoothingAlpha = 0.5,
+	referenceSpeed = 260,
+	minHandPull = 0.85,
+	maxHandPull = 2.2,
+	smoothingAlpha = 0.65,
 	directLock = false,
 }
 
@@ -87,8 +85,6 @@ local destroyed = false
 local lastToggleTime = -math.huge
 
 local currentCharacter: Model? = nil
-local lastHeadPos: Vector3? = nil
-local smoothedHeadVel = Vector3.zero
 local smoothedSpeed = 0
 local connections: { RBXScriptConnection } = {}
 
@@ -278,8 +274,6 @@ end
 ----------------------------------------------------------------------
 local function clearTarget()
 	currentCharacter = nil
-	lastHeadPos = nil
-	smoothedHeadVel = Vector3.zero
 	updateOverlay(false)
 end
 
@@ -310,25 +304,9 @@ local function onRenderStep(rawDt: number)
 		return
 	end
 
-	if target.character ~= currentCharacter then
-		currentCharacter = target.character
-		lastHeadPos = target.head.Position
-		smoothedHeadVel = Vector3.zero
-	end
-
-	local headPos = target.head.Position
-	if lastHeadPos then
-		local rawVel = (headPos - lastHeadPos) / dt
-		if isFiniteVector3(rawVel) and rawVel.Magnitude < 250 then
-			smoothedHeadVel = smoothedHeadVel:Lerp(rawVel, emaWeight(dt))
-		end
-	end
-	lastHeadPos = headPos
-
-	local anchor = headPos + smoothedHeadVel * math.max(Config.leadFactor, 0)
-
+	currentCharacter = target.character
 	updateOverlay(true)
-	pullCamera(camera, anchor, handScale, dt)
+	pullCamera(camera, target.head.Position, handScale, dt)
 end
 
 ----------------------------------------------------------------------
