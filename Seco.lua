@@ -5,7 +5,7 @@
 	- Instant macro-ready toggle via Config.toggleKey (K)
 	- Hidden FOV gating (110px) + Head-only targeting (no teamCheck, no wallCheck)
 	- Calibrated to DPI 250, in-game sensitivity 1.67, Raw Accel multiplier 0.17
-	- Reduced micro-jitter + better tracking against erratic head movement
+	- Zero anchor lag & no mid-air trailing on jump/strafe
 ]]
 
 local Players = game:GetService("Players")
@@ -36,11 +36,10 @@ type AssistConfig = {
 	baseStrength: number,
 	mouseDeadzone: number, -- px/s ignored as micro-jitter
 	baseReferenceSpeed: number, -- px/s reference before sensitivity calibration
-	minHandPull: number, -- baseline pull to track erratic movement
+	minHandPull: number, -- baseline pull to avoid losing jumping/strafing heads
 	maxHandPull: number, -- cap on hand-driven pull multiplier
-	mouseSmoothingAlpha: number, -- EMA smoothing for mouse speed (lower = less jitter)
-	anchorSmoothingAlpha: number, -- EMA smoothing for head position jitter
-	maxAngularSpeedDeg: number, -- soft cap to prevent snapping/ringing
+	mouseSmoothingAlpha: number, -- EMA smoothing for mouse speed
+	maxAngularSpeedDeg: number, -- high ceiling to prevent mid-air trailing
 	directLock: boolean,
 }
 
@@ -72,14 +71,13 @@ local Config: AssistConfig = {
 		accelMultiplier = 0.17,
 	},
 
-	baseStrength = 14.5,
-	mouseDeadzone = 14,
-	baseReferenceSpeed = 240,
-	minHandPull = 0.42,
-	maxHandPull = 1.65,
-	mouseSmoothingAlpha = 0.22,
-	anchorSmoothingAlpha = 0.65,
-	maxAngularSpeedDeg = 420,
+	baseStrength = 18,
+	mouseDeadzone = 12,
+	baseReferenceSpeed = 220,
+	minHandPull = 0.55,
+	maxHandPull = 1.85,
+	mouseSmoothingAlpha = 0.25,
+	maxAngularSpeedDeg = 1200,
 	directLock = false,
 }
 
@@ -88,7 +86,7 @@ local Config: AssistConfig = {
 ----------------------------------------------------------------------
 local BIND_NAME = "HandMimicHeadAimAssist"
 local TOGGLE_DEBOUNCE = 0
-local STICKINESS = 0.95
+local STICKINESS = 0.98
 local MAX_FOCUS_OFFSET = 200
 local EPSILON = 1e-4
 
@@ -108,7 +106,6 @@ local lastToggleTime = -math.huge
 
 local currentCharacter: Model? = nil
 local smoothedSpeed = 0
-local smoothedAnchor: Vector3? = nil
 local connections: { RBXScriptConnection } = {}
 
 ----------------------------------------------------------------------
@@ -173,7 +170,7 @@ local function getEffectiveSensScale(): number
 end
 
 ----------------------------------------------------------------------
--- 1. Hand / mouse speed computation (anti-jitter)
+-- 1. Hand / mouse speed computation (calibrated + anti-jitter)
 ----------------------------------------------------------------------
 local function computeHandPullScale(dt: number): (number, number)
 	local delta = UserInputService:GetMouseDelta()
@@ -235,7 +232,13 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 		local humanoid = character:FindFirstChildOfClass("Humanoid")
 		local head = findPart(character, "Head")
 		local anchorPart = findPart(character, "HumanoidRootPart") or head
-		if not humanoid or humanoid.Health <= 0 or not head or not anchorPart then
+		if
+			not humanoid
+			or humanoid.Health <= 0
+			or humanoid:GetState() == Enum.HumanoidStateType.Dead
+			or not head
+			or not anchorPart
+		then
 			continue
 		end
 		if not isFiniteVector3(head.Position) or not isFiniteVector3(anchorPart.Position) then
@@ -270,7 +273,7 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 end
 
 ----------------------------------------------------------------------
--- 3. CFrame.lookAt blending with angular rate guard
+-- 3. Direct CFrame.lookAt convergence (no overshoot / no air trail)
 ----------------------------------------------------------------------
 local function pullCamera(camera: Camera, anchor: Vector3, strength: number, handScale: number, dt: number)
 	local cameraCFrame = camera.CFrame
@@ -287,15 +290,14 @@ local function pullCamera(camera: Camera, anchor: Vector3, strength: number, han
 	local angleRad = math.acos(dot)
 
 	local finalRotation: CFrame
-	if Config.directLock then
+	if Config.directLock or angleRad <= EPSILON then
 		finalRotation = CFrame.lookAt(Vector3.zero, targetLook)
 	else
 		local alpha = math.clamp(1 - math.exp(-strength * handScale * dt), 0, 1)
 		local maxStepRad = math.rad(math.max(Config.maxAngularSpeedDeg, 1)) * dt
-		if angleRad > EPSILON and angleRad > maxStepRad then
-			alpha = math.min(alpha, maxStepRad / angleRad)
-		end
-		local blendedLook = currentLook:Lerp(targetLook, alpha)
+		local stepRad = math.min(angleRad * alpha, maxStepRad)
+		local t = math.clamp(stepRad / angleRad, 0, 1)
+		local blendedLook = currentLook:Lerp(targetLook, t)
 		if blendedLook.Magnitude < EPSILON then
 			blendedLook = targetLook
 		else
@@ -321,7 +323,6 @@ end
 ----------------------------------------------------------------------
 local function clearTarget()
 	currentCharacter = nil
-	smoothedAnchor = nil
 	updateOverlay(false)
 end
 
@@ -352,18 +353,11 @@ local function onRenderStep(rawDt: number)
 		return
 	end
 
-	if target.character ~= currentCharacter or smoothedAnchor == nil then
-		currentCharacter = target.character
-		smoothedAnchor = target.head.Position
-	else
-		local anchorAlpha = emaWeight(dt, Config.anchorSmoothingAlpha)
-		smoothedAnchor = smoothedAnchor:Lerp(target.head.Position, anchorAlpha)
-	end
-
+	currentCharacter = target.character
 	updateOverlay(true)
 
 	local calibratedStrength = Config.baseStrength * math.sqrt(sensScale)
-	pullCamera(camera, smoothedAnchor :: Vector3, calibratedStrength, handScale, dt)
+	pullCamera(camera, target.head.Position, calibratedStrength, handScale, dt)
 end
 
 ----------------------------------------------------------------------
