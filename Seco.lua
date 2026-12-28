@@ -3,10 +3,10 @@
 	HeadOnlyAimAssist (LocalScript -> StarterPlayer/StarterPlayerScripts)
 
 	Per-frame pipeline (runs just after the default camera update):
-1. Mouse delta -> px/s -> radial deadzone -> EMA -> intent
+1. Instant macro-ready toggle via Config.toggleKey (K) with zero debounce
 2. Best target whose Head is inside the FOV circle (alive, range, team, line of sight)
-3. Anchor = Head when visible (falls back to torso only if Head is occluded)
-4. Exponential camera pull, capped at maxPullSpeed degrees/second
+3. Continuous head tracking while inside FOV (falls back to torso only if Head is occluded)
+4. Strong exponential camera pull with high maxPullSpeed
 ]]
 
 local Players = game:GetService("Players")
@@ -17,8 +17,6 @@ local Workspace = game:GetService("Workspace")
 ----------------------------------------------------------------------
 -- Types
 ----------------------------------------------------------------------
-type Intent = "Stationary" | "Tracking" | "Flicking"
-
 type AssistConfig = {
 	enabledByDefault: boolean,
 	toggleKey: Enum.KeyCode,
@@ -31,8 +29,6 @@ type AssistConfig = {
 	maxDistance: number,
 	strength: number,
 	headBiasWeight: number,
-	mouseDeadzone: number,
-	velocityThreshold: number,
 	smoothingAlpha: number,
 	maxPullSpeed: number,
 	teamCheck: boolean,
@@ -55,20 +51,18 @@ local Config: AssistConfig = {
 	enabledByDefault = false,
 	toggleKey = Enum.KeyCode.K,
 
-	showFov = true,
-	fovRadiusPx = 140,
+	showFov = false,
+	fovRadiusPx = 110,
 	fovColor = Color3.fromRGB(235, 235, 235), -- enabled, no target
 	fovActiveColor = Color3.fromRGB(80, 220, 130), -- enabled, target acquired
 	fovTransparency = 0.35, -- 0 = opaque, 1 = invisible
 	fovThickness = 1.5,
 
 	maxDistance = 600, -- studs
-	strength = 6, -- pull response rate (1/s); higher closes the gap faster
+	strength = 25, -- strong pull response rate (1/s)
 	headBiasWeight = 1, -- 1 = full head targeting
-	mouseDeadzone = 15, -- px/s ignored as hand jitter
-	velocityThreshold = 900, -- px/s at which movement counts as a flick
-	smoothingAlpha = 0.35, -- EMA weight per 1/60 s (0..1); higher = less smoothing
-	maxPullSpeed = 45, -- degrees/second hard cap
+	smoothingAlpha = 1, -- 1 = no ramp-up delay
+	maxPullSpeed = 360, -- degrees/second cap
 
 	teamCheck = false,
 	wallCheck = true,
@@ -78,20 +72,11 @@ local Config: AssistConfig = {
 -- Internal constants
 ----------------------------------------------------------------------
 local BIND_NAME = "HeadOnlyAimAssist"
-local TOGGLE_DEBOUNCE = 0.2 -- seconds
+local TOGGLE_DEBOUNCE = 0 -- instant toggle for macro input
 local PITCH_LIMIT = math.rad(80) -- same limit as the default camera
-local STATIONARY_SPEED = 5 -- px/s after deadzone and smoothing
 local STICKINESS = 0.8 -- current target's score multiplier; prevents flicker
 local MAX_FOCUS_OFFSET = 200 -- studs; beyond this Focus is treated as unusable
 local EPSILON = 1e-4
-
--- Pull multiplier per intent. A flick is damped so it doesn't fight the player.
--- Change Stationary to 1 if you want it to pull even when the mouse is still.
-local INTENT_PULL: { [Intent]: number } = {
-	Stationary = 0,
-	Tracking = 1,
-	Flicking = 0.5,
-}
 
 ----------------------------------------------------------------------
 -- State
@@ -104,8 +89,6 @@ local bound = false
 local destroyed = false
 local lastToggleTime = -math.huge
 
-local smoothedVelocity = Vector2.zero
-local pullScale = 0
 local currentCharacter: Model? = nil
 
 local connections: { RBXScriptConnection } = {}
@@ -162,44 +145,13 @@ local function isFiniteVector3(v: Vector3): boolean
 	return isFinite(v.X) and isFinite(v.Y) and isFinite(v.Z)
 end
 
--- Converts a per-1/60s EMA weight into the equivalent weight for this dt.
-local function emaWeight(dt: number): number
-	local alpha = math.clamp(Config.smoothingAlpha, 0.01, 1)
-	return 1 - (1 - alpha) ^ (dt * 60)
-end
-
 -- Wraps an angle to [-pi, pi) so yaw always takes the short way round.
 local function wrapAngle(angle: number): number
 	return (angle + math.pi) % (2 * math.pi) - math.pi
 end
 
 ----------------------------------------------------------------------
--- 1. Mouse movement
-----------------------------------------------------------------------
-local function updateMouse(dt: number): (number, Intent)
-	local velocity = UserInputService:GetMouseDelta() / dt
-	local rawSpeed = velocity.Magnitude
-
-	-- Radial deadzone, rescaled so output ramps up from zero at its edge.
-	if not isFinite(rawSpeed) or rawSpeed <= math.max(Config.mouseDeadzone, EPSILON) then
-		velocity = Vector2.zero
-	else
-		velocity = velocity.Unit * (rawSpeed - Config.mouseDeadzone)
-	end
-
-	smoothedVelocity = smoothedVelocity:Lerp(velocity, emaWeight(dt))
-
-	local speed = smoothedVelocity.Magnitude
-	if speed < STATIONARY_SPEED then
-		return speed, "Stationary"
-	elseif speed < Config.velocityThreshold then
-		return speed, "Tracking"
-	end
-	return speed, "Flicking"
-end
-
-----------------------------------------------------------------------
--- 2. Target selection
+-- 1. Target selection
 ----------------------------------------------------------------------
 local function findPart(character: Model, name: string): BasePart?
 	local part = character:FindFirstChild(name)
@@ -299,9 +251,9 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 end
 
 ----------------------------------------------------------------------
--- 3. Head-only anchor
+-- 2. Head-only anchor
 ----------------------------------------------------------------------
-local function computeAnchor(target: Target, _speed: number, _center: Vector2, _dt: number): Vector3
+local function computeAnchor(target: Target): Vector3
 	if target.headVisible then
 		return target.head.Position
 	end
@@ -309,7 +261,7 @@ local function computeAnchor(target: Target, _speed: number, _center: Vector2, _
 end
 
 ----------------------------------------------------------------------
--- 4. Camera pull
+-- 3. Camera pull
 ----------------------------------------------------------------------
 local function pullCamera(camera: Camera, anchor: Vector3, scale: number, dt: number)
 	local cameraCFrame = camera.CFrame
@@ -361,13 +313,11 @@ end
 ----------------------------------------------------------------------
 local function clearTarget()
 	currentCharacter = nil
-	pullScale = 0
 	updateOverlay(false)
 end
 
 local function onRenderStep(rawDt: number)
 	local dt = math.clamp(rawDt, 1 / 1000, 1 / 10)
-	local speed, intent = updateMouse(dt)
 
 	local camera = Workspace.CurrentCamera
 	local character = localPlayer.Character
@@ -392,15 +342,11 @@ local function onRenderStep(rawDt: number)
 		return
 	end
 
-	if target.character ~= currentCharacter then
-		currentCharacter = target.character
-	end
+	currentCharacter = target.character
 	updateOverlay(true)
 
-	-- Ease between intents so the pull never switches on or off abruptly.
-	pullScale += (INTENT_PULL[intent] - pullScale) * emaWeight(dt)
-
-	local anchor = computeAnchor(target, speed, center, dt)
+	local pullScale = math.clamp(Config.smoothingAlpha, 0, 1)
+	local anchor = computeAnchor(target)
 	pullCamera(camera, anchor, pullScale, dt)
 end
 
@@ -412,7 +358,6 @@ local function stop()
 		RunService:UnbindFromRenderStep(BIND_NAME)
 		bound = false
 	end
-	smoothedVelocity = Vector2.zero
 	clearTarget() -- also hides the circle, since bound is now false
 end
 
@@ -463,7 +408,7 @@ table.insert(
 			return
 		end
 		local now = os.clock()
-		if now - lastToggleTime < TOGGLE_DEBOUNCE then
+		if TOGGLE_DEBOUNCE > 0 and now - lastToggleTime < TOGGLE_DEBOUNCE then
 			return
 		end
 		lastToggleTime = now
