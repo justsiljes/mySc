@@ -5,6 +5,7 @@
 	- Instant macro-ready toggle via Config.toggleKey (K)
 	- Hidden FOV gating (110px) + Head-only targeting (no teamCheck, no wallCheck)
 	- Calibrated to DPI 250, in-game sensitivity 1.67, Raw Accel multiplier 0.17
+	- Reduced micro-jitter + better tracking against erratic head movement
 ]]
 
 local Players = game:GetService("Players")
@@ -35,10 +36,12 @@ type AssistConfig = {
 	baseStrength: number,
 	mouseDeadzone: number, -- px/s ignored as micro-jitter
 	baseReferenceSpeed: number, -- px/s reference before sensitivity calibration
-	minHandPull: number, -- low floor to prevent miss-shots during micro-aim
+	minHandPull: number, -- baseline pull to track erratic movement
 	maxHandPull: number, -- cap on hand-driven pull multiplier
-	smoothingAlpha: number, -- EMA smoothing per 1/60s (0..1)
-	directLock: boolean, -- keep false to mimic hand speed
+	mouseSmoothingAlpha: number, -- EMA smoothing for mouse speed (lower = less jitter)
+	anchorSmoothingAlpha: number, -- EMA smoothing for head position jitter
+	maxAngularSpeedDeg: number, -- soft cap to prevent snapping/ringing
+	directLock: boolean,
 }
 
 type Target = {
@@ -69,12 +72,14 @@ local Config: AssistConfig = {
 		accelMultiplier = 0.17,
 	},
 
-	baseStrength = 11.5, -- calibrated down from 32 to match low-accel feel
-	mouseDeadzone = 10,
-	baseReferenceSpeed = 260,
-	minHandPull = 0.28, -- keeps target inside FOV without yanking off-head
-	maxHandPull = 1.25,
-	smoothingAlpha = 0.42,
+	baseStrength = 14.5,
+	mouseDeadzone = 14,
+	baseReferenceSpeed = 240,
+	minHandPull = 0.42,
+	maxHandPull = 1.65,
+	mouseSmoothingAlpha = 0.22,
+	anchorSmoothingAlpha = 0.65,
+	maxAngularSpeedDeg = 420,
 	directLock = false,
 }
 
@@ -83,7 +88,7 @@ local Config: AssistConfig = {
 ----------------------------------------------------------------------
 local BIND_NAME = "HandMimicHeadAimAssist"
 local TOGGLE_DEBOUNCE = 0
-local STICKINESS = 0.85
+local STICKINESS = 0.95
 local MAX_FOCUS_OFFSET = 200
 local EPSILON = 1e-4
 
@@ -103,6 +108,7 @@ local lastToggleTime = -math.huge
 
 local currentCharacter: Model? = nil
 local smoothedSpeed = 0
+local smoothedAnchor: Vector3? = nil
 local connections: { RBXScriptConnection } = {}
 
 ----------------------------------------------------------------------
@@ -153,9 +159,9 @@ local function isFiniteVector3(v: Vector3): boolean
 	return isFinite(v.X) and isFinite(v.Y) and isFinite(v.Z)
 end
 
-local function emaWeight(dt: number): number
-	local alpha = math.clamp(Config.smoothingAlpha, 0.01, 1)
-	return 1 - (1 - alpha) ^ (dt * 60)
+local function emaWeight(dt: number, alpha: number): number
+	local clamped = math.clamp(alpha, 0.01, 1)
+	return 1 - (1 - clamped) ^ (dt * 60)
 end
 
 local function getEffectiveSensScale(): number
@@ -167,7 +173,7 @@ local function getEffectiveSensScale(): number
 end
 
 ----------------------------------------------------------------------
--- 1. Hand / mouse speed computation (calibrated)
+-- 1. Hand / mouse speed computation (anti-jitter)
 ----------------------------------------------------------------------
 local function computeHandPullScale(dt: number): (number, number)
 	local delta = UserInputService:GetMouseDelta()
@@ -178,7 +184,7 @@ local function computeHandPullScale(dt: number): (number, number)
 		effectiveSpeed = rawSpeed - Config.mouseDeadzone
 	end
 
-	smoothedSpeed += (effectiveSpeed - smoothedSpeed) * emaWeight(dt)
+	smoothedSpeed += (effectiveSpeed - smoothedSpeed) * emaWeight(dt, Config.mouseSmoothingAlpha)
 
 	local sensScale = getEffectiveSensScale()
 	local calibratedRefSpeed = math.max(Config.baseReferenceSpeed * sensScale, 1)
@@ -264,7 +270,7 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 end
 
 ----------------------------------------------------------------------
--- 3. CFrame.lookAt blending scaled by calibrated hand movement
+-- 3. CFrame.lookAt blending with angular rate guard
 ----------------------------------------------------------------------
 local function pullCamera(camera: Camera, anchor: Vector3, strength: number, handScale: number, dt: number)
 	local cameraCFrame = camera.CFrame
@@ -275,14 +281,27 @@ local function pullCamera(camera: Camera, anchor: Vector3, strength: number, han
 	end
 
 	local desiredLook = CFrame.lookAt(origin, anchor)
-	local finalRotation: CFrame
+	local currentLook = cameraCFrame.LookVector.Unit
+	local targetLook = desiredLook.LookVector.Unit
+	local dot = math.clamp(currentLook:Dot(targetLook), -1, 1)
+	local angleRad = math.acos(dot)
 
+	local finalRotation: CFrame
 	if Config.directLock then
-		finalRotation = CFrame.lookAt(Vector3.zero, desiredLook.LookVector)
+		finalRotation = CFrame.lookAt(Vector3.zero, targetLook)
 	else
 		local alpha = math.clamp(1 - math.exp(-strength * handScale * dt), 0, 1)
-		local blended = cameraCFrame.Rotation:Lerp(desiredLook.Rotation, alpha)
-		finalRotation = CFrame.lookAt(Vector3.zero, blended.LookVector)
+		local maxStepRad = math.rad(math.max(Config.maxAngularSpeedDeg, 1)) * dt
+		if angleRad > EPSILON and angleRad > maxStepRad then
+			alpha = math.min(alpha, maxStepRad / angleRad)
+		end
+		local blendedLook = currentLook:Lerp(targetLook, alpha)
+		if blendedLook.Magnitude < EPSILON then
+			blendedLook = targetLook
+		else
+			blendedLook = blendedLook.Unit
+		end
+		finalRotation = CFrame.lookAt(Vector3.zero, blendedLook)
 	end
 
 	local focusPosition = camera.Focus.Position
@@ -302,6 +321,7 @@ end
 ----------------------------------------------------------------------
 local function clearTarget()
 	currentCharacter = nil
+	smoothedAnchor = nil
 	updateOverlay(false)
 end
 
@@ -332,11 +352,18 @@ local function onRenderStep(rawDt: number)
 		return
 	end
 
-	currentCharacter = target.character
+	if target.character ~= currentCharacter or smoothedAnchor == nil then
+		currentCharacter = target.character
+		smoothedAnchor = target.head.Position
+	else
+		local anchorAlpha = emaWeight(dt, Config.anchorSmoothingAlpha)
+		smoothedAnchor = smoothedAnchor:Lerp(target.head.Position, anchorAlpha)
+	end
+
 	updateOverlay(true)
 
 	local calibratedStrength = Config.baseStrength * math.sqrt(sensScale)
-	pullCamera(camera, target.head.Position, calibratedStrength, handScale, dt)
+	pullCamera(camera, smoothedAnchor :: Vector3, calibratedStrength, handScale, dt)
 end
 
 ----------------------------------------------------------------------
