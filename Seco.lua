@@ -1,12 +1,11 @@
 --!strict
 --[[
-	HeadOnlyAimAssist (LocalScript -> StarterPlayer/StarterPlayerScripts)
+	HeadFovAimAssist (LocalScript -> StarterPlayer/StarterPlayerScripts)
 
 	Per-frame pipeline (runs just after the default camera update):
-1. Instant macro-ready toggle via Config.toggleKey (K) with zero debounce
-2. Best target whose Head is inside the FOV circle (alive, range, team, line of sight)
-3. Continuous head tracking while inside FOV (falls back to torso only if Head is occluded)
-4. Strong exponential camera pull with high maxPullSpeed
+1. Instant macro-ready toggle via Config.toggleKey (K)
+2. Best target whose Head is inside the FOV circle (alive, range; no teamCheck, no wallCheck)
+3. Direct CFrame.lookAt blending toward Head inside FOV (with optional directLock)
 ]]
 
 local Players = game:GetService("Players")
@@ -28,19 +27,13 @@ type AssistConfig = {
 	fovThickness: number,
 	maxDistance: number,
 	strength: number,
-	headBiasWeight: number,
 	smoothingAlpha: number,
-	maxPullSpeed: number,
-	teamCheck: boolean,
-	wallCheck: boolean,
+	directLock: boolean,
 }
 
 type Target = {
 	character: Model,
-	torso: BasePart,
 	head: BasePart,
-	torsoVisible: boolean,
-	headVisible: boolean,
 	headScreen: Vector2,
 }
 
@@ -59,21 +52,16 @@ local Config: AssistConfig = {
 	fovThickness = 1.5,
 
 	maxDistance = 600, -- studs
-	strength = 25, -- strong pull response rate (1/s)
-	headBiasWeight = 1, -- 1 = full head targeting
-	smoothingAlpha = 1, -- 1 = no ramp-up delay
-	maxPullSpeed = 360, -- degrees/second cap
-
-	teamCheck = false,
-	wallCheck = true,
+	strength = 25, -- blend rate (1/s) when directLock is false
+	smoothingAlpha = 1, -- 1 = full pull scale
+	directLock = true, -- true = locks directly onto Head inside FOV; false = CFrame.lookAt blend
 }
 
 ----------------------------------------------------------------------
 -- Internal constants
 ----------------------------------------------------------------------
-local BIND_NAME = "HeadOnlyAimAssist"
+local BIND_NAME = "HeadFovAimAssist"
 local TOGGLE_DEBOUNCE = 0 -- instant toggle for macro input
-local PITCH_LIMIT = math.rad(80) -- same limit as the default camera
 local STICKINESS = 0.8 -- current target's score multiplier; prevents flicker
 local MAX_FOCUS_OFFSET = 200 -- studs; beyond this Focus is treated as unusable
 local EPSILON = 1e-4
@@ -90,12 +78,7 @@ local destroyed = false
 local lastToggleTime = -math.huge
 
 local currentCharacter: Model? = nil
-
 local connections: { RBXScriptConnection } = {}
-
-local rayParams = RaycastParams.new()
-rayParams.FilterType = Enum.RaycastFilterType.Exclude
-rayParams.IgnoreWater = true
 
 ----------------------------------------------------------------------
 -- FOV overlay
@@ -145,13 +128,8 @@ local function isFiniteVector3(v: Vector3): boolean
 	return isFinite(v.X) and isFinite(v.Y) and isFinite(v.Z)
 end
 
--- Wraps an angle to [-pi, pi) so yaw always takes the short way round.
-local function wrapAngle(angle: number): number
-	return (angle + math.pi) % (2 * math.pi) - math.pi
-end
-
 ----------------------------------------------------------------------
--- 1. Target selection
+-- 1. Target selection (Head inside FOV, no teamCheck, no wallCheck)
 ----------------------------------------------------------------------
 local function findPart(character: Model, name: string): BasePart?
 	local part = character:FindFirstChild(name)
@@ -161,16 +139,6 @@ local function findPart(character: Model, name: string): BasePart?
 	return nil
 end
 
-local function isVisible(origin: Vector3, part: BasePart, character: Model): boolean
-	if not Config.wallCheck then
-		return true
-	end
-	local result = Workspace:Raycast(origin, part.Position - origin, rayParams)
-	return result == nil or result.Instance:IsDescendantOf(character)
-end
-
--- Returns the screen position and its distance in pixels from the center.
--- The distance is math.huge when the point is behind the camera.
 local function project(camera: Camera, position: Vector3, center: Vector2): (Vector2, number)
 	local point = camera:WorldToViewportPoint(position)
 	local screen = Vector2.new(point.X, point.Y)
@@ -181,47 +149,39 @@ local function project(camera: Camera, position: Vector3, center: Vector2): (Vec
 	return screen, if isFinite(distance) then distance else math.huge
 end
 
-local function isOpponent(player: Player): boolean
-	if player == localPlayer then
-		return false
-	end
-	if Config.teamCheck and player.Team ~= nil and player.Team == localPlayer.Team then
-		return false
-	end
-	return true
-end
-
 local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Target?
-	local origin = camera.CFrame.Position
 	local best: Target? = nil
 	local bestScore = math.huge
 
 	for _, player in Players:GetPlayers() do
+		if player == localPlayer then
+			continue
+		end
+
 		local character = player.Character
-		if not character or not isOpponent(player) then
+		if not character then
 			continue
 		end
 
 		local humanoid = character:FindFirstChildOfClass("Humanoid")
 		local head = findPart(character, "Head")
-		local torso = findPart(character, "UpperTorso") or findPart(character, "HumanoidRootPart")
-		if not humanoid or humanoid.Health <= 0 or not head or not torso then
+		local anchorPart = findPart(character, "HumanoidRootPart") or head
+		if not humanoid or humanoid.Health <= 0 or not head or not anchorPart then
 			continue
 		end
-		if not isFiniteVector3(head.Position) or not isFiniteVector3(torso.Position) then
+		if not isFiniteVector3(head.Position) or not isFiniteVector3(anchorPart.Position) then
 			continue
 		end
-		if (torso.Position - myRoot.Position).Magnitude > Config.maxDistance then
+		if (anchorPart.Position - myRoot.Position).Magnitude > Config.maxDistance then
 			continue
 		end
 
 		local headScreen, headDistance = project(camera, head.Position, center)
-		local screenDistance = headDistance
-		if screenDistance > Config.fovRadiusPx then
+		if headDistance > Config.fovRadiusPx then
 			continue
 		end
 
-		local score = screenDistance
+		local score = headDistance
 		if character == currentCharacter then
 			score *= STICKINESS
 		end
@@ -229,20 +189,10 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 			continue
 		end
 
-		-- Raycasts run last, and only for candidates that could win.
-		local headVisible = isVisible(origin, head, character)
-		local torsoVisible = isVisible(origin, torso, character)
-		if not headVisible and not torsoVisible then
-			continue
-		end
-
 		bestScore = score
 		best = {
 			character = character,
-			torso = torso,
 			head = head,
-			torsoVisible = torsoVisible,
-			headVisible = headVisible,
 			headScreen = headScreen,
 		}
 	end
@@ -251,60 +201,37 @@ local function findTarget(camera: Camera, myRoot: BasePart, center: Vector2): Ta
 end
 
 ----------------------------------------------------------------------
--- 2. Head-only anchor
-----------------------------------------------------------------------
-local function computeAnchor(target: Target): Vector3
-	if target.headVisible then
-		return target.head.Position
-	end
-	return target.torso.Position
-end
-
-----------------------------------------------------------------------
--- 3. Camera pull
+-- 2. CFrame.lookAt blending & direct lock
 ----------------------------------------------------------------------
 local function pullCamera(camera: Camera, anchor: Vector3, scale: number, dt: number)
 	local cameraCFrame = camera.CFrame
-	local toAnchor = anchor - cameraCFrame.Position
-	if scale <= EPSILON or not isFiniteVector3(toAnchor) or toAnchor.Magnitude < 0.5 then
+	local origin = cameraCFrame.Position
+	local toAnchor = anchor - origin
+	if scale <= EPSILON or not isFiniteVector3(toAnchor) or toAnchor.Magnitude < 0.25 then
 		return
 	end
 
-	local direction = toAnchor.Unit
-	local pitch, yaw, roll = cameraCFrame:ToOrientation()
-	local pitchError = math.asin(math.clamp(direction.Y, -1, 1)) - pitch
-	local yawError = 0
-	if math.abs(direction.X) + math.abs(direction.Z) > EPSILON then
-		yawError = wrapAngle(math.atan2(-direction.X, -direction.Z) - yaw)
+	local desiredLook = CFrame.lookAt(origin, anchor)
+	local finalRotation: CFrame
+
+	if Config.directLock then
+		finalRotation = CFrame.lookAt(Vector3.zero, desiredLook.LookVector)
+	else
+		local alpha = math.clamp(1 - math.exp(-Config.strength * scale * dt), 0, 1)
+		local blended = cameraCFrame.Rotation:Lerp(desiredLook.Rotation, alpha)
+		finalRotation = CFrame.lookAt(Vector3.zero, blended.LookVector)
 	end
 
-	-- Yaw covers less real angle as pitch steepens, hence the cosine.
-	local yawArc = yawError * math.cos(pitch)
-	local angle = math.sqrt(yawArc * yawArc + pitchError * pitchError)
-	if not isFinite(angle) or angle < EPSILON then
-		return
-	end
-
-	-- Exponential approach (frame-rate independent), then a hard speed cap.
-	local step = angle * (1 - math.exp(-Config.strength * scale * dt))
-	step = math.min(step, math.rad(Config.maxPullSpeed) * dt)
-	local fraction = math.clamp(step / angle, 0, 1)
-
-	-- Never push past the pitch limit, but don't yank a camera already beyond it.
-	local pitchLimit = math.max(PITCH_LIMIT, math.abs(pitch))
-	local newPitch = math.clamp(pitch + pitchError * fraction, -pitchLimit, pitchLimit)
-	local rotation = CFrame.fromOrientation(newPitch, yaw + yawError * fraction, roll)
-
-	-- Orbit around Focus so third person doesn't lag by a frame.
-	local position = cameraCFrame.Position
+	-- Keep third-person Focus orbit aligned without 1-frame lag.
 	local focusPosition = camera.Focus.Position
 	local focusOffset = cameraCFrame:PointToObjectSpace(focusPosition)
+	local position = origin
 	if isFiniteVector3(focusOffset) and focusOffset.Magnitude < MAX_FOCUS_OFFSET then
-		position = focusPosition - rotation:VectorToWorldSpace(focusOffset)
+		position = focusPosition - finalRotation:VectorToWorldSpace(focusOffset)
 	end
 
 	if isFiniteVector3(position) then
-		camera.CFrame = CFrame.new(position) * rotation
+		camera.CFrame = CFrame.new(position) * finalRotation
 	end
 end
 
@@ -326,7 +253,7 @@ local function onRenderStep(rawDt: number)
 
 	if
 		not camera
-		or camera.CameraType == Enum.CameraType.Scriptable -- leave cutscenes alone
+		or camera.CameraType == Enum.CameraType.Scriptable
 		or not humanoid
 		or humanoid.Health <= 0
 		or not root
@@ -346,8 +273,7 @@ local function onRenderStep(rawDt: number)
 	updateOverlay(true)
 
 	local pullScale = math.clamp(Config.smoothingAlpha, 0, 1)
-	local anchor = computeAnchor(target)
-	pullCamera(camera, anchor, pullScale, dt)
+	pullCamera(camera, target.head.Position, pullScale, dt)
 end
 
 ----------------------------------------------------------------------
@@ -358,7 +284,7 @@ local function stop()
 		RunService:UnbindFromRenderStep(BIND_NAME)
 		bound = false
 	end
-	clearTarget() -- also hides the circle, since bound is now false
+	clearTarget()
 end
 
 local function start()
@@ -379,10 +305,9 @@ local function setEnabled(value: boolean)
 	end
 end
 
-local function onCharacterAdded(character: Model)
-	rayParams.FilterDescendantsInstances = { character }
+local function onCharacterAdded(_character: Model)
 	stop()
-	start() -- only binds if the toggle is still on
+	start()
 end
 
 local function teardown()
